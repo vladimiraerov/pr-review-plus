@@ -18,6 +18,8 @@ const SRC_GITHUB = 'GitHub';
 const SRC_LOCAL = 'local mirror';
 const SCHEME = 'prreview';          // file content at a commit, for diff editors
 const TEXT_SCHEME = 'prreview-text'; // generated text: conflict resolution, range-diff
+const COMMIT_MSG = 'COMMIT_MSG';      // the commit message, listed like a file
+const MSG_MARK = /^> \*\*Commit message\*\* of `([0-9a-f]{7,40})`, line (\d+):/;
 
 let ctx, gh, reposView, prView, comments;
 let current = null;                 // the PR being reviewed (see openPr)
@@ -319,7 +321,13 @@ class PrTree {
             return out;
         }
         if (el.kind === 'files') {
-            return Promise.all(c.files.map(async (f) => {
+            const msg = new vscode.TreeItem('Commit Message');
+            msg.description = 'comments go to GitHub as general comments';
+            msg.tooltip = (c.view.kind === 'range' ? 'The two revisions\' commit messages' : 'Commit message of ' + short(c.view.right)) +
+                '\nText: ' + SRC_LOCAL + '\nComments: posted to ' + SRC_GITHUB + ' as general PR comments';
+            msg.iconPath = new vscode.ThemeIcon('note');
+            msg.command = { command: 'prReview.openCommitMessage', title: 'Commit message' };
+            return [msg, ...(await Promise.all(c.files.map(async (f) => {
                 const it = new vscode.TreeItem(path.basename(f.path));
                 it.description = path.dirname(f.path) === '.' ? '' : path.dirname(f.path);
                 it.description += (f.add == null ? ' · binary' : '  +' + f.add + ' −' + f.del);
@@ -329,7 +337,7 @@ class PrTree {
                 it.checkboxState = (await isViewed(f)) ? vscode.TreeItemCheckboxState.Checked : vscode.TreeItemCheckboxState.Unchecked;
                 it.command = { command: 'prReview.openFile', title: 'Open diff', arguments: [f] };
                 return it;
-            }));
+            })))];
         }
         if (el.kind === 'commits') {
             const whole = new vscode.TreeItem('Whole PR (revision ' + (c.commitsOf + 1) + ')');
@@ -421,6 +429,25 @@ async function openFile(f) {
     await vscode.commands.executeCommand('vscode.diff', left, right, title, { preview: true });
 }
 
+async function openCommitMessageAt(t) {
+    const c = current, q = readQuery(t.uri);
+    const left = fileUri(c.owner, c.repo, c.number, 'none', COMMIT_MSG, 'LEFT', null);
+    await vscode.commands.executeCommand('vscode.diff', left, t.uri, 'Commit Message (' + short(q.sha) + ') · ' + SRC_LOCAL, { selection: t.range });
+    t.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+}
+
+// The commit message as a diff: against nothing for a revision or a commit,
+// against the older revision's message in a comparison.
+async function openCommitMessage() {
+    const c = current, v = c.view;
+    const rightSha = v.right;
+    const leftSha = v.kind === 'range' ? v.left : 'none';
+    const left = fileUri(c.owner, c.repo, c.number, leftSha, COMMIT_MSG, 'LEFT', null);
+    const right = fileUri(c.owner, c.repo, c.number, rightSha, COMMIT_MSG, 'RIGHT', rightSha);
+    await vscode.commands.executeCommand('vscode.diff', left, right,
+        'Commit Message (' + viewLabel(v) + ') · ' + SRC_LOCAL + ', comments to ' + SRC_GITHUB, { preview: true });
+}
+
 async function conflictResolution(sha) {
     const c = current;
     try {
@@ -506,6 +533,9 @@ class Comments {
             provideCommentingRanges: (doc) => {
                 if (doc.uri.scheme !== SCHEME) return [];
                 const q = readQuery(doc.uri);
+                if (decodeURIComponent(doc.uri.path.slice(1)) === COMMIT_MSG) {
+                    return q.side === 'RIGHT' ? [new vscode.Range(0, 0, Math.max(0, doc.lineCount - 1), 0)] : [];
+                }
                 if (!q.cs) return [];
                 // In a single commit's diff the left side is the commit's parent, not part of the PR diff.
                 if (q.side === 'LEFT' && current && current.view.kind === 'commit' && current.view.right === q.cs) return [];
@@ -560,6 +590,29 @@ class Comments {
             t.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
             this.threads.push(t);
         }
+        // General PR comments made on a commit message (they quote it): back on their line.
+        const general = await gh.issueComments(c.owner, c.repo, c.number);
+        const byMsg = new Map();
+        for (const g of general) {
+            const m = (g.body || '').match(MSG_MARK);
+            if (!m) continue;
+            const key = m[1] + ':' + m[2];
+            if (!byMsg.has(key)) byMsg.set(key, { sha: m[1], line: +m[2], list: [] });
+            byMsg.get(key).list.push(g);
+        }
+        for (const { sha, line, list } of byMsg.values()) {
+            const full = c.revs.map((r) => r.sha).concat((c.commits || []).map((x) => x.sha)).find((s) => s.startsWith(sha)) || sha;
+            if (full.length !== 40) continue;
+            const uri = fileUri(c.owner, c.repo, c.number, full, COMMIT_MSG, 'RIGHT', full);
+            const t = this.ctl.createCommentThread(uri, new vscode.Range(line - 1, 0, line - 1, 0),
+                list.map((x) => this.toComment(Object.assign({}, x, { body: x.body.replace(/^(> .*\n)+\n?/, '') }))));
+            t.label = SRC_GITHUB + ' · general comment on the commit message';
+            t.canReply = true;
+            t.general = true;
+            t.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
+            this.threads.push(t);
+            this.raw.push(...list);
+        }
         prView.refresh();
     }
 
@@ -578,7 +631,32 @@ class Comments {
 
     // Opens the diff a thread belongs to (the latest revision, or for an
     // outdated one the revision it was written on) at the thread's line.
+    // A comment on the commit message: a general PR comment quoting the line.
+    async submitGeneral(reply) {
+        const c = current, t = reply.thread, q = readQuery(t.uri);
+        if (!(await token(true))) { vscode.window.showErrorMessage('Sign in to GitHub (or set a token) to post comments.'); return; }
+        const line = t.range.start.line + 1;
+        const doc = await vscode.workspace.openTextDocument(t.uri);
+        const quoted = doc.lineAt(line - 1).text;
+        const body = '> **Commit message** of `' + short(q.sha) + '`, line ' + line + ':\n> ' + (quoted || ' ') + '\n\n' + reply.text;
+        try {
+            const posted = await gh.conversationComment(c.owner, c.repo, c.number, body);
+            t.label = SRC_GITHUB + ' · general comment on the commit message';
+            t.canReply = true;
+            t.general = true;
+            if (!this.threads.includes(t)) this.threads.push(t);
+            t.comments = [...t.comments, this.toComment(Object.assign({}, posted, { body: reply.text }))];
+            this.raw.push(posted);
+            prView.refresh();
+            vscode.window.setStatusBarMessage('General comment posted to GitHub', 4000);
+        } catch (e) { errorBox(new Error('could not post to GitHub: ' + e.message)); }
+    }
+
     async open(t) {
+        if (t.general) {
+            await openCommitMessageAt(t);
+            return;
+        }
         const c = current, q = readQuery(t.uri), file = decodeURIComponent(t.uri.path.slice(1));
         const rightSha = q.side === 'LEFT' ? (t.outdated ? t.commitSha : c.pr.head.sha) : q.sha;
         const leftSha = q.side === 'LEFT' ? q.sha : await c.mirror.mergeBase(rightSha, c.base);
@@ -598,6 +676,7 @@ class Comments {
         const c = current, t = reply.thread;
         if (!c) return;
         const q = readQuery(t.uri);
+        if (decodeURIComponent(t.uri.path.slice(1)) === COMMIT_MSG) return this.submitGeneral(reply);
         if (!t.rootId && !q.cs) { vscode.window.showWarningMessage('A comparison between revisions is read only: open a revision or a commit to comment.'); return; }
         if (!(await token(true))) { vscode.window.showErrorMessage('Sign in to GitHub (or set a token) to post comments.'); return; }
         try {
@@ -645,7 +724,9 @@ function activate(context) {
             provideTextDocumentContent: async (uri) => {
                 const q = readQuery(uri);
                 const m = mirrorFor(q.o, q.r);
-                return m.show(q.sha, decodeURIComponent(uri.path.slice(1)));
+                const file = decodeURIComponent(uri.path.slice(1));
+                if (file === COMMIT_MSG) return q.sha === 'none' ? '' : m.commitMessage(q.sha);
+                return m.show(q.sha, file);
             },
         }),
         vscode.workspace.registerTextDocumentContentProvider(TEXT_SCHEME, {
@@ -693,6 +774,7 @@ function activate(context) {
     reg('prReview.createComment', (reply) => comments.submit(reply));
     reg('prReview.openThread', (t) => comments.open(t));
     reg('prReview.viewCommit', viewCommit);
+    reg('prReview.openCommitMessage', openCommitMessage);
     reg('prReview.wholePr', () => current && setView(current.view.kind === 'commit' ? 'one' : current.view.kind,
         current.view.kind === 'commit' ? current.view.to : current.view.from, current.view.to).catch(errorBox));
     reg('prReview.prComment', prComment);

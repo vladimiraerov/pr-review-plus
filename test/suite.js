@@ -60,6 +60,18 @@ exports.run = async function () {
         step('comment in commit', { rightRanges: await ranges(tabC.modified), leftRanges: await ranges(tabC.original),
             sent: sent.map((x) => x.method + ' ' + x.path + ' ' + JSON.stringify({ ...x.body, commit_id: x.body.commit_id && x.body.commit_id.slice(0, 7) })),
             commitShown: one.sha.slice(0, 7) });
+        // Commit message of that commit: shown like a file, comments become general PR comments.
+        await vscode.commands.executeCommand('prReview.openCommitMessage');
+        await new Promise((r) => setTimeout(r, 1200));
+        const tabM = vscode.window.tabGroups.activeTabGroup.activeTab;
+        const msgDoc = await vscode.workspace.openTextDocument(tabM.input.modified);
+        const msgThread = comments.ctl.createCommentThread(tabM.input.modified, new vscode.Range(5, 0, 5, 0), []);
+        const before = (require(require('path').join(__dirname, '..', 'src', 'github.js')).GitHub.dryRun || []).length;
+        await vscode.commands.executeCommand('prReview.createComment', { thread: msgThread, text: 'dry-run general comment' });
+        const sentM = (require(require('path').join(__dirname, '..', 'src', 'github.js')).GitHub.dryRun || []).slice(before);
+        step('commit message', { tab: tabM.label, firstLines: msgDoc.getText().split('\n').slice(0, 6),
+            rightRanges: await ranges(tabM.input.modified), leftRanges: await ranges(tabM.input.original),
+            sent: sentM.map((x) => x.method + ' ' + x.path + ' ' + JSON.stringify(x.body)) });
         await vscode.commands.executeCommand('prReview.wholePr');
         step('back to whole PR', { files: api.state().current.files.length, view: api.state().current.view.kind });
         await vscode.commands.executeCommand('prReview.showGraph');

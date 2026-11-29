@@ -84,6 +84,7 @@ class GitHub {
     timeline(owner, repo, n) { return this.pages(`/repos/${owner}/${repo}/issues/${n}/timeline`); }
     pullCommits(owner, repo, n) { return this.pages(`/repos/${owner}/${repo}/pulls/${n}/commits`, 3); }
     reviewComments(owner, repo, n) { return this.pages(`/repos/${owner}/${repo}/pulls/${n}/comments`); }
+    issueComments(owner, repo, n) { return this.pages(`/repos/${owner}/${repo}/issues/${n}/comments`); }
 
     // A new review comment on one line of the PR diff at commit `sha`.
     comment(owner, repo, n, { body, sha, path, line, side }) {

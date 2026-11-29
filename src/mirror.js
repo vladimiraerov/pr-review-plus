@@ -140,6 +140,11 @@ class Mirror {
         });
     }
 
+    // A commit message shown like a file, with Gerrit's header lines.
+    async commitMessage(sha) {
+        return (await this.git(['show', '-s', '--format=commit %H%nAuthor: %an <%ae>%nDate:   %aD%n%n%B', check(SHA, sha, 'sha')])).stdout;
+    }
+
     async parents(sha) {
         return (await this.git(['rev-list', '--parents', '-n', '1', check(SHA, sha, 'sha')])).stdout.trim().split(/\s+/).slice(1);
     }

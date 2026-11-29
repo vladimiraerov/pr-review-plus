@@ -46,6 +46,10 @@ Review comments show on their lines, and you can reply or start new threads on a
 
 ![Comments](media/screenshots/comments.png)
 
+### Commit message, like Gerrit's COMMIT_MSG
+The file list starts with **Commit Message**: the message of the commit or revision you're looking at, opened like a file (in a comparison, the two revisions' messages side by side).
+Comments on it are posted to GitHub as general PR comments that quote the line, and they show on that line again when the PR is reloaded.
+
 ### Commit graph
 The PR's branch next to its base branch, down to where they joined.
 

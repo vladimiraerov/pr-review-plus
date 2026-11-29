@@ -2,7 +2,7 @@
   "name": "pr-review-plus",
   "displayName": "PR Review Plus",
   "description": "Gerrit-style GitHub pull request review in Kiro and VS Code: revisions, conflict resolution, commit graph, viewed files and GitHub comments, on a local mirror.",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "publisher": "vladimiraerov",
   "license": "MIT",
   "repository": {
