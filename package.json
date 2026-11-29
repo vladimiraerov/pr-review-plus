@@ -2,7 +2,7 @@
   "name": "pr-review-plus",
   "displayName": "PR Review Plus",
   "description": "Gerrit-style GitHub pull request review in Kiro and VS Code: revisions, conflict resolution, commit graph, viewed files and GitHub comments, on a local mirror.",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "publisher": "vladimiraerov",
   "license": "MIT",
   "repository": {
@@ -149,6 +149,42 @@
         "title": "Discard Draft",
         "category": "PR Review",
         "icon": "$(trash)"
+      },
+      {
+        "command": "prReview.format.suggestion",
+        "title": "Add a Suggestion",
+        "category": "PR Review",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "prReview.format.heading",
+        "title": "Heading",
+        "category": "PR Review",
+        "icon": "$(text-size)"
+      },
+      {
+        "command": "prReview.format.bold",
+        "title": "Bold",
+        "category": "PR Review",
+        "icon": "$(bold)"
+      },
+      {
+        "command": "prReview.format.italic",
+        "title": "Italic",
+        "category": "PR Review",
+        "icon": "$(italic)"
+      },
+      {
+        "command": "prReview.format.bulletList",
+        "title": "Bulleted List",
+        "category": "PR Review",
+        "icon": "$(list-unordered)"
+      },
+      {
+        "command": "prReview.format.numberedList",
+        "title": "Numbered List",
+        "category": "PR Review",
+        "icon": "$(list-ordered)"
       }
     ],
     "menus": {
@@ -206,7 +242,7 @@
       ],
       "comments/commentThread/context": [
         {
-          "command": "prReview.rephraseComment",
+          "command": "prReview.createComment",
           "when": "commentController == prReview.comments",
           "group": "inline@1"
         },
@@ -216,7 +252,7 @@
           "group": "inline@2"
         },
         {
-          "command": "prReview.createComment",
+          "command": "prReview.rephraseComment",
           "when": "commentController == prReview.comments",
           "group": "inline@3"
         }
@@ -253,11 +289,35 @@
         {
           "command": "prReview.discardDraft",
           "when": "false"
+        },
+        {
+          "command": "prReview.format.suggestion",
+          "when": "false"
+        },
+        {
+          "command": "prReview.format.heading",
+          "when": "false"
+        },
+        {
+          "command": "prReview.format.bold",
+          "when": "false"
+        },
+        {
+          "command": "prReview.format.italic",
+          "when": "false"
+        },
+        {
+          "command": "prReview.format.bulletList",
+          "when": "false"
+        },
+        {
+          "command": "prReview.format.numberedList",
+          "when": "false"
         }
       ],
       "comments/comment/context": [
         {
-          "command": "prReview.rephraseDraft",
+          "command": "prReview.postDraft",
           "when": "commentController == prReview.comments && comment == draft",
           "group": "inline@1"
         },
@@ -267,7 +327,7 @@
           "group": "inline@2"
         },
         {
-          "command": "prReview.postDraft",
+          "command": "prReview.rephraseDraft",
           "when": "commentController == prReview.comments && comment == draft",
           "group": "inline@3"
         }
@@ -319,7 +379,45 @@
           "description": "How Rephrase with AI gets its suggestion. The prompt includes the PR, its files and the code around the commented line."
         }
       }
-    }
+    },
+    "keybindings": [
+      {
+        "command": "prReview.format.suggestion",
+        "key": "ctrl+g",
+        "mac": "cmd+g",
+        "when": "commentEditorFocused && commentController == prReview.comments"
+      },
+      {
+        "command": "prReview.format.heading",
+        "key": "ctrl+shift+h",
+        "mac": "cmd+shift+h",
+        "when": "commentEditorFocused && commentController == prReview.comments"
+      },
+      {
+        "command": "prReview.format.bold",
+        "key": "ctrl+b",
+        "mac": "cmd+b",
+        "when": "commentEditorFocused && commentController == prReview.comments"
+      },
+      {
+        "command": "prReview.format.italic",
+        "key": "ctrl+i",
+        "mac": "cmd+i",
+        "when": "commentEditorFocused && commentController == prReview.comments"
+      },
+      {
+        "command": "prReview.format.bulletList",
+        "key": "ctrl+shift+8",
+        "mac": "cmd+shift+8",
+        "when": "commentEditorFocused && commentController == prReview.comments"
+      },
+      {
+        "command": "prReview.format.numberedList",
+        "key": "ctrl+shift+7",
+        "mac": "cmd+shift+7",
+        "when": "commentEditorFocused && commentController == prReview.comments"
+      }
+    ]
   },
   "icon": "media/logo.png"
 }

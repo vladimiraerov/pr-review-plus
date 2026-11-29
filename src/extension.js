@@ -887,6 +887,34 @@ function activate(context) {
     };
     reg('prReview.previewComment', fromBox(composer.preview));
     reg('prReview.rephraseComment', fromBox(composer.rephrase));
+    // Formatting, like GitHub's comment toolbar: wraps the selection in the comment box.
+    const FORMATS = {
+        bold: '**${TM_SELECTED_TEXT}$0**',
+        italic: '_${TM_SELECTED_TEXT}$0_',
+        heading: '### ${TM_SELECTED_TEXT}$0',
+        bulletList: '- ${TM_SELECTED_TEXT}$0',
+        numberedList: '1. ${TM_SELECTED_TEXT}$0',
+    };
+    const snippetEscape = (x) => x.replace(/[$}\\]/g, '\\$&');
+    for (const [name, snippet] of Object.entries(FORMATS)) {
+        reg('prReview.format.' + name, () => vscode.commands.executeCommand('editor.action.insertSnippet', { snippet }));
+    }
+    // A GitHub suggestion block holding the commented line, ready to edit.
+    reg('prReview.format.suggestion', async (arg) => {
+        // The commented line: the thread's, or the line under the cursor of the diff the box is in.
+        let original = '';
+        const t = arg && (arg.thread || (arg.uri ? arg : null));
+        try {
+            if (t && t.uri && t.range) original = (await vscode.workspace.openTextDocument(t.uri)).lineAt(t.range.start.line).text;
+            else {
+                const isOurs = (e) => e && e.document.uri.scheme === SCHEME && readQuery(e.document.uri).side === 'RIGHT';
+                const ed = isOurs(vscode.window.activeTextEditor) ? vscode.window.activeTextEditor : vscode.window.visibleTextEditors.find(isOurs);
+                if (ed) original = ed.document.lineAt(ed.selection.active.line).text;
+            }
+        } catch (e) { /* no line */ }
+        await vscode.commands.executeCommand('editor.action.insertSnippet',
+            { snippet: '```suggestion\n${1:' + snippetEscape(original) + '}\n```\n$0' });
+    });
     reg('prReview.previewDraft', fromDraft(composer.preview));
     reg('prReview.rephraseDraft', fromDraft(composer.rephrase));
     reg('prReview.postDraft', fromDraft((reply) => { comments.dropDraft(reply.thread); return comments.submit(reply); }));

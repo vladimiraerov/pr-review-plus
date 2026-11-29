@@ -50,6 +50,16 @@ Next to **Comment on GitHub** there are two more buttons, like GitHub's Write / 
 
 Your text stays as an editable draft in the thread until you post it.
 
+Formatting shortcuts in the comment box, as on GitHub (the editor has no room for a toolbar there):
+
+| Shortcut | Inserts |
+|---|---|
+| ⌘G | a `suggestion` block holding the commented line, ready to edit |
+| ⌘⇧H | heading `### ` |
+| ⌘B / ⌘I | **bold** / _italic_ around the selection |
+| ⌘⇧8 / ⌘⇧7 | bulleted / numbered list item |
+| ⌘Enter | Comment on GitHub |
+
 ![Comments](media/screenshots/comments.png)
 
 ### Commit message, like Gerrit's COMMIT_MSG
