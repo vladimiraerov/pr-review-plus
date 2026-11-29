@@ -102,41 +102,26 @@ async function withProgress(title, fn) {
     return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: false }, fn);
 }
 
-// Buttons that fix GitHub access, offered in errors and in the SAML warning.
-// For a SAML org: open an SSO session with the org in the browser first, then
-// re-authorize gh while that session is active (an OAuth token is authorized
-// for the org only then). GitHub's one-off authorization link is not used: it
-// 404s unless the browser is signed in as the token's owner.
-function accessActions(org) {
-    const actions = [];
-    if (org) actions.push({ title: '1. Sign in to ' + org + ' SSO',
-        run: () => vscode.env.openExternal(vscode.Uri.parse('https://github.com/orgs/' + encodeURIComponent(org) + '/sso')) });
-    actions.push({ title: (org ? '2. ' : '') + 'Refresh gh login', run: () => {
-        const t = vscode.window.createTerminal({ name: 'GitHub login' });
-        t.show();
-        t.sendText('gh auth refresh -h github.com');
-        ghCliToken = undefined;      // read the refreshed token next time
-    } });
-    actions.push({ title: 'Set token', run: () => vscode.commands.executeCommand('prReview.setToken') });
-    actions.push({ title: 'Sign in to GitHub', run: () => vscode.commands.executeCommand('prReview.signIn') });
-    return actions;
-}
+// GitHub access errors show the error and the command that fixes the gh
+// login, with buttons to copy it or run it in a terminal.
+const FIX_CMD = 'gh auth refresh -h github.com';
 
-function offer(show, msg, actions) {
-    show(msg, ...actions.map((a) => a.title)).then((pick) => {
-        const a = actions.find((x) => x.title === pick);
-        if (!a) return;
-        gh.resetAuth();
-        a.run();
+function offerFix(show, msg) {
+    show(msg + '  Run: ' + FIX_CMD, 'Copy command', 'Run in terminal').then((pick) => {
+        if (pick === 'Copy command') vscode.env.clipboard.writeText(FIX_CMD);
+        if (pick === 'Run in terminal') {
+            const t = vscode.window.createTerminal({ name: 'GitHub login' });
+            t.show();
+            t.sendText(FIX_CMD);
+        }
+        if (pick) { gh.resetAuth(); ghCliToken = undefined; }   // use the refreshed token next time
     });
 }
 
 function errorBox(e) {
-    let msg = 'PR Review: ' + (e && e.message ? e.message : String(e));
+    const msg = 'PR Review: ' + (e && e.message ? e.message : String(e));
     if (e && (e.rateLimited || e.status === 401 || e.samlOrg)) {
-        if (e.samlOrg) msg += '. ' + e.samlOrg + ' requires SAML SSO, which your token is not authorized for, so requests went anonymous. ' +
-            'Fix: 1) sign in to its SSO in the browser, 2) refresh the gh login, then reload the PR.';
-        offer(vscode.window.showErrorMessage, msg, accessActions(e.samlOrg));
+        offerFix(vscode.window.showErrorMessage, msg + (e.samlOrg ? ' (' + e.samlOrg + ' requires SAML SSO for your token)' : ''));
         return;
     }
     vscode.window.showErrorMessage(msg);
@@ -646,10 +631,8 @@ async function prComment() {
 function activate(context) {
     ctx = context;
     gh = new GitHub(() => token(false));
-    gh.onSaml = (org) => offer(vscode.window.showWarningMessage,
-        'PR Review: ' + org + ' requires SAML single sign-on and your GitHub token is not authorized for it, ' +
-        'so its requests go anonymous (60/hour). To fix: 1) sign in to ' + org + ' SSO in the browser ' +
-        '(as the GitHub user of the token), 2) refresh the gh login, then reload the PR.', accessActions(org));
+    gh.onSaml = (org) => offerFix(vscode.window.showWarningMessage,
+        'PR Review: ' + org + ' requires SAML SSO and your GitHub token is not authorized for it, so its requests go anonymous (60/hour).');
     reposView = new ReposTree();
     prView = new PrTree();
     comments = new Comments();
