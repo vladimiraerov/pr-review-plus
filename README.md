@@ -16,7 +16,7 @@ Gerrit-style GitHub pull request review in **Kiro** and **VS Code**. Everything 
 2. Paste a PR URL (🔗), or add a repository (+) and pick an open PR.
 3. A repository you haven't downloaded yet has a **Download** button. It is cloned into `~/github-plugin-repos-mirror/<owner>/<repo>.git` (setting `prReview.mirrorRoot`). Your own clones are never touched.
 
-To post comments, sign in to GitHub when asked, or run **PR Review: Set GitHub Token** with a token that has `repo` access. The token is kept in the editor's secret storage.
+GitHub access, in this order: a token set with **PR Review: Set GitHub Token** (kept in the editor's secret storage), the editor's GitHub sign-in, then the GitHub CLI's login (`gh auth token`; setting `prReview.useGhCliToken`). Without any of them GitHub allows 60 requests an hour. Posting comments needs `repo` access.
 
 ## Install
 - **Kiro:** `kiro --install-extension pr-review-plus-<version>.vsix`

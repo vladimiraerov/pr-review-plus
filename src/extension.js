@@ -29,13 +29,40 @@ function mirrorRoot() {
     return vscode.workspace.getConfiguration('prReview').get('mirrorRoot') || '~/github-plugin-repos-mirror';
 }
 
+// The GitHub CLI's token, when `gh` is installed and logged in (setting prReview.useGhCliToken).
+let ghCliToken;
+function ghCli() {
+    if (ghCliToken !== undefined) return Promise.resolve(ghCliToken);
+    const { execFile } = require('child_process');
+    const candidates = ['gh', '/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh'];
+    return new Promise((resolve) => {
+        const tryNext = (i) => {
+            if (i >= candidates.length) { ghCliToken = null; resolve(null); return; }
+            execFile(candidates[i], ['auth', 'token'], { timeout: 5000 }, (err, out) => {
+                if (err || !out.trim()) tryNext(i + 1);
+                else { ghCliToken = out.trim(); resolve(ghCliToken); }
+            });
+        };
+        tryNext(0);
+    });
+}
+
+// Token order: a token set in PR Review, the editor's GitHub sign-in, the GitHub CLI.
 async function token(interactive) {
     if (process.env.PR_REVIEW_TOKEN) return process.env.PR_REVIEW_TOKEN;   // tests and CI
     const pat = await ctx.secrets.get('prReview.token');
     if (pat) return pat;
     try {
-        const s = await vscode.authentication.getSession('github', ['repo'],
-            interactive ? { createIfNone: true } : { silent: true });
+        const s = await vscode.authentication.getSession('github', ['repo'], { silent: true });
+        if (s) return s.accessToken;
+    } catch (e) { /* no sign-in provider */ }
+    if (vscode.workspace.getConfiguration('prReview').get('useGhCliToken', true)) {
+        const t = await ghCli();
+        if (t) return t;
+    }
+    if (!interactive) return null;
+    try {
+        const s = await vscode.authentication.getSession('github', ['repo'], { createIfNone: true });
         return s ? s.accessToken : null;
     } catch (e) {
         return null;
@@ -76,7 +103,15 @@ async function withProgress(title, fn) {
 }
 
 function errorBox(e) {
-    vscode.window.showErrorMessage('PR Review: ' + (e && e.message ? e.message : String(e)));
+    const msg = 'PR Review: ' + (e && e.message ? e.message : String(e));
+    if (e && (e.rateLimited || e.status === 401)) {
+        vscode.window.showErrorMessage(msg, 'Sign in to GitHub', 'Set token').then((pick) => {
+            if (pick === 'Sign in to GitHub') vscode.commands.executeCommand('prReview.signIn');
+            if (pick === 'Set token') vscode.commands.executeCommand('prReview.setToken');
+        });
+        return;
+    }
+    vscode.window.showErrorMessage(msg);
 }
 
 // ------------------------------------------------------------ repositories

@@ -10,6 +10,7 @@ class GitHub {
     constructor(token) {
         this.token = token || (async () => null);
         this.anonymousOwners = new Set();
+        this.etags = new Map();   // GET path -> {etag, data}: a 304 reply does not count against the rate limit
     }
 
     async request(method, path, body) {
@@ -24,8 +25,16 @@ class GitHub {
         const useToken = token && !(method === 'GET' && owner && this.anonymousOwners.has(owner.toLowerCase()));
         if (useToken) headers.Authorization = 'Bearer ' + token;
         if (body) headers['Content-Type'] = 'application/json';
+        const cacheKey = (useToken ? 'auth ' : 'anon ') + path;
+        const cached = method === 'GET' && this.etags.get(cacheKey);
+        if (cached) headers['If-None-Match'] = cached.etag;
         const res = await fetch(API + path, { method, headers, body: body ? JSON.stringify(body) : undefined });
-        if (res.ok) return res.status === 204 ? null : res.json();
+        if (res.status === 304 && cached) return cached.data;
+        if (res.ok) {
+            const data = res.status === 204 ? null : await res.json();
+            if (method === 'GET' && res.headers.get('etag')) this.etags.set(cacheKey, { etag: res.headers.get('etag'), data });
+            return data;
+        }
         const text = await res.text();
         if (res.status === 403 && useToken && method === 'GET' && owner && /SAML/i.test(text)) {
             this.anonymousOwners.add(owner.toLowerCase());
@@ -33,11 +42,16 @@ class GitHub {
         }
         let msg = text;
         try { const j = JSON.parse(text); msg = j.message + (j.errors ? ': ' + JSON.stringify(j.errors) : ''); } catch (e) { /* not JSON */ }
+        let rateLimited = false;
         if ((res.status === 403 || res.status === 429) && res.headers.get('x-ratelimit-remaining') === '0') {
-            msg = 'GitHub API rate limit used up' + (useToken ? '' : ' (anonymous: 60/hour); sign in to GitHub in the PR Review view');
+            rateLimited = true;
+            const reset = new Date(Number(res.headers.get('x-ratelimit-reset')) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            msg = 'rate limit used up (' + (useToken ? 'signed in' : 'not signed in: 60 requests/hour') + '), resets at ' + reset;
         }
         const err = new Error('GitHub ' + res.status + ': ' + msg);
         err.status = res.status;
+        err.rateLimited = rateLimited;
+        err.anonymous = !useToken;
         throw err;
     }
 
