@@ -245,7 +245,10 @@ async function openPr(owner, repo, number) {
             let revs = revisionsFromTimeline(await gh.timeline(owner, repo, number));
             if (!revs.length || revs[revs.length - 1].sha !== pr.head.sha) revs.push({ sha: pr.head.sha, how: 'current head', date: pr.updated_at });
             await m.ensure(number, [...new Set([...revs.map((r) => r.sha), pr.base.sha])], pr.base.ref);
-            const baseTip = (await m.git(['rev-parse', '--verify', '--quiet', 'refs/heads/' + pr.base.ref], { allowFail: true })).stdout.trim() || pr.base.sha;
+            let baseTip = (await m.git(['rev-parse', '--verify', '--quiet', 'refs/heads/' + pr.base.ref], { allowFail: true })).stdout.trim() || pr.base.sha;
+            // A merged PR is already in its base branch, so the branch tip would hide all of
+            // its changes: compare against the base commit GitHub recorded for the PR instead.
+            if ((await m.git(['merge-base', '--is-ancestor', pr.head.sha, baseTip], { allowFail: true })).ok) baseTip = pr.base.sha;
             const commits = await gh.pullCommits(owner, repo, number);
             current = { owner, repo, number, pr, revs, base: baseTip, mirror: m,
                 merges: commits.filter((x) => x.parents.length === 2).map((x) => ({ sha: x.sha, subject: x.commit.message.split('\n')[0] })) };

@@ -1,3 +1,5 @@
 test/**
 .git/**
 *.vsix
+media/screenshots/**
+media/logo.svg
