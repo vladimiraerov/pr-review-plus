@@ -44,6 +44,11 @@ Pick a commit in **Commits** to see only its own changes. **Whole PR** switches 
 ### Comments, posted to GitHub
 Review comments show on their lines, and you can reply or start new threads on any revision or commit. They are posted to the PR on GitHub. Outdated comments show on the revision they were written on.
 A comment started while viewing a single commit begins with a link to that commit and its title, so readers on GitHub know which commit it is about.
+Next to **Comment on GitHub** there are two more buttons, like GitHub's Write / Preview:
+- **Preview** shows exactly what will be posted, header included, as GitHub renders it.
+- **Rephrase with AI** suggests clearer wording, using the editor's language model. When the editor offers none to extensions, it copies a rephrase prompt and opens a new Kiro chat to paste it into.
+
+Your text stays as an editable draft in the thread until you post it.
 
 ![Comments](media/screenshots/comments.png)
 

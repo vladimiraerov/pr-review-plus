@@ -73,6 +73,19 @@ exports.run = async function () {
         step('commit message', { tab: tabM.label, firstLines: msgDoc.getText().split('\n').slice(0, 6),
             rightRanges: await ranges(tabM.input.modified), leftRanges: await ranges(tabM.input.original),
             sent: sentM.map((x) => x.method + ' ' + x.path + ' ' + JSON.stringify(x.body)) });
+        // Preview and Rephrase of a draft in the single commit.
+        await vscode.commands.executeCommand('prReview.openFile', api.state().current.files[0]);
+        await new Promise((r) => setTimeout(r, 1000));
+        const draftThread = comments.ctl.createCommentThread(vscode.window.tabGroups.activeTabGroup.activeTab.input.modified, new vscode.Range(2, 0, 2, 0), []);
+        await vscode.commands.executeCommand('prReview.previewComment', { thread: draftThread, text: 'Use `strings.Cut` here:\n\n- shorter\n- clearer' });
+        await new Promise((r) => setTimeout(r, 1500));
+        const p = require(require('path').join(__dirname, '..', 'src', 'composer.js'))._panel();
+        const html = p ? p.webview.html : '';
+        step('preview', { title: p && p.title, header: /Commented on commit/.test(html), renderedCode: /<code>strings\.Cut<\/code>/.test(html), renderedList: /<li>shorter<\/li>/.test(html) });
+        await vscode.env.clipboard.writeText('');
+        await vscode.commands.executeCommand('prReview.rephraseComment', { thread: draftThread, text: 'this is bad, fix it' });
+        await new Promise((r) => setTimeout(r, 1500));
+        step('rephrase', { models: vscode.lm ? (await vscode.lm.selectChatModels({})).length : 0, clipboard: (await vscode.env.clipboard.readText()).slice(0, 60) });
         await vscode.commands.executeCommand('prReview.wholePr');
         step('back to whole PR', { files: api.state().current.files.length, view: api.state().current.view.kind });
         await vscode.commands.executeCommand('prReview.showGraph');

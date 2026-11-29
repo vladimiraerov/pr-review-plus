@@ -2,7 +2,7 @@
   "name": "pr-review-plus",
   "displayName": "PR Review Plus",
   "description": "Gerrit-style GitHub pull request review in Kiro and VS Code: revisions, conflict resolution, commit graph, viewed files and GitHub comments, on a local mirror.",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "publisher": "vladimiraerov",
   "license": "MIT",
   "repository": {
@@ -118,6 +118,37 @@
         "command": "prReview.setToken",
         "title": "Set GitHub Token",
         "category": "PR Review"
+      },
+      {
+        "command": "prReview.previewComment",
+        "title": "Preview",
+        "category": "PR Review"
+      },
+      {
+        "command": "prReview.rephraseComment",
+        "title": "Rephrase with AI",
+        "category": "PR Review"
+      },
+      {
+        "command": "prReview.previewDraft",
+        "title": "Preview",
+        "category": "PR Review"
+      },
+      {
+        "command": "prReview.rephraseDraft",
+        "title": "Rephrase with AI",
+        "category": "PR Review"
+      },
+      {
+        "command": "prReview.postDraft",
+        "title": "Comment on GitHub",
+        "category": "PR Review"
+      },
+      {
+        "command": "prReview.discardDraft",
+        "title": "Discard Draft",
+        "category": "PR Review",
+        "icon": "$(trash)"
       }
     ],
     "menus": {
@@ -175,9 +206,19 @@
       ],
       "comments/commentThread/context": [
         {
+          "command": "prReview.rephraseComment",
+          "when": "commentController == prReview.comments",
+          "group": "inline@1"
+        },
+        {
+          "command": "prReview.previewComment",
+          "when": "commentController == prReview.comments",
+          "group": "inline@2"
+        },
+        {
           "command": "prReview.createComment",
           "when": "commentController == prReview.comments",
-          "group": "inline"
+          "group": "inline@3"
         }
       ],
       "commandPalette": [
@@ -188,6 +229,54 @@
         {
           "command": "prReview.downloadRepo",
           "when": "false"
+        },
+        {
+          "command": "prReview.previewComment",
+          "when": "false"
+        },
+        {
+          "command": "prReview.rephraseComment",
+          "when": "false"
+        },
+        {
+          "command": "prReview.previewDraft",
+          "when": "false"
+        },
+        {
+          "command": "prReview.rephraseDraft",
+          "when": "false"
+        },
+        {
+          "command": "prReview.postDraft",
+          "when": "false"
+        },
+        {
+          "command": "prReview.discardDraft",
+          "when": "false"
+        }
+      ],
+      "comments/comment/context": [
+        {
+          "command": "prReview.rephraseDraft",
+          "when": "commentController == prReview.comments && comment == draft",
+          "group": "inline@1"
+        },
+        {
+          "command": "prReview.previewDraft",
+          "when": "commentController == prReview.comments && comment == draft",
+          "group": "inline@2"
+        },
+        {
+          "command": "prReview.postDraft",
+          "when": "commentController == prReview.comments && comment == draft",
+          "group": "inline@3"
+        }
+      ],
+      "comments/comment/title": [
+        {
+          "command": "prReview.discardDraft",
+          "when": "commentController == prReview.comments && comment == draft",
+          "group": "inline"
         }
       ]
     },

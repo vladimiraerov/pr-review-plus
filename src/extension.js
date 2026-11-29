@@ -13,6 +13,7 @@ const path = require('path');
 const { Mirror, expandHome } = require('./mirror');
 const { GitHub, revisionsFromTimeline, parsePrUrl } = require('./github');
 const { topoOrder, layout } = require('./graphLayout');
+const { createComposer } = require('./composer');
 
 const SRC_GITHUB = 'GitHub';
 const SRC_LOCAL = 'local mirror';
@@ -661,12 +662,7 @@ class Comments {
     async submitGeneral(reply) {
         const c = current, t = reply.thread, q = readQuery(t.uri);
         if (!(await token(true))) { vscode.window.showErrorMessage('Sign in to GitHub (or set a token) to post comments.'); return; }
-        const line = t.range.start.line + 1;
-        const doc = await vscode.workspace.openTextDocument(t.uri);
-        const quoted = doc.lineAt(line - 1).text;
-        const h = await commitHeader(q.sha);
-        const body = '> 💬 **Commit message** of commit [`' + h.sha7 + '`](' + h.url + ') · ' + h.subject + ', line ' + line + ':\n> ' +
-            (quoted || ' ') + '\n\n' + reply.text;
+        const body = await this.bodyFor(t, reply.text);
         try {
             const posted = await gh.conversationComment(c.owner, c.repo, c.number, body);
             t.label = SRC_GITHUB + ' · general comment on the commit message';
@@ -679,6 +675,23 @@ class Comments {
             vscode.window.setStatusBarMessage('General comment posted to GitHub', 4000);
         } catch (e) { errorBox(new Error('could not post to GitHub: ' + e.message)); }
     }
+
+    // Drafts: Kiro empties the comment box when one of its buttons runs, so
+    // Preview and Rephrase keep the text as an editable draft in the thread.
+    setDraft(t, text) {
+        const others = t.comments.filter((x) => !x.isDraft);
+        const draft = { body: text, mode: vscode.CommentMode.Editing, isDraft: true, contextValue: 'draft',
+            author: { name: 'Draft · not posted yet' } };
+        t.comments = [...others, draft];
+        t.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+        return draft;
+    }
+
+    dropDraft(t) { t.comments = t.comments.filter((x) => !x.isDraft); }
+
+    threadOf(comment) { return this.threads.concat(this.pending || []).find((t) => t.comments.includes(comment)); }
+
+    draftText(comment) { return typeof comment.body === 'string' ? comment.body : comment.body.value; }
 
     async open(t) {
         if (t.general) {
@@ -699,6 +712,24 @@ class Comments {
         if (editor) editor.revealRange(t.range, vscode.TextEditorRevealType.InCenter);
     }
 
+    // The exact text that will be posted for a draft in thread t (header included).
+    async bodyFor(t, text) {
+        const c = current, q = readQuery(t.uri);
+        if (decodeURIComponent(t.uri.path.slice(1)) === COMMIT_MSG) {
+            const line = t.range.start.line + 1;
+            const doc = await vscode.workspace.openTextDocument(t.uri);
+            const h = await commitHeader(q.sha);
+            return '> 💬 **Commit message** of commit [`' + h.sha7 + '`](' + h.url + ') · ' + h.subject + ', line ' + line + ':\n> ' +
+                (doc.lineAt(line - 1).text || ' ') + '\n\n' + text;
+        }
+        // A new comment made while viewing one commit says which commit it is about.
+        if (!t.rootId && c.view.kind === 'commit' && q.cs === c.view.right) {
+            const h = await commitHeader(q.cs);
+            return '💬 **Commented on commit [`' + h.sha7 + '`](' + h.url + '): ' + h.subject + '**\n\n' + text;
+        }
+        return text;
+    }
+
     // From the comment widget: a new thread (no rootId yet) or a reply.
     async submit(reply) {
         const c = current, t = reply.thread;
@@ -708,12 +739,7 @@ class Comments {
         if (!t.rootId && !q.cs) { vscode.window.showWarningMessage('A comparison between revisions is read only: open a revision or a commit to comment.'); return; }
         if (!(await token(true))) { vscode.window.showErrorMessage('Sign in to GitHub (or set a token) to post comments.'); return; }
         try {
-            // A new comment made while viewing one commit says which commit it is about.
-            let body = reply.text;
-            if (!t.rootId && c.view.kind === 'commit' && q.cs === c.view.right) {
-                const h = await commitHeader(q.cs);
-                body = '💬 **Commented on commit [`' + h.sha7 + '`](' + h.url + '): ' + h.subject + '**\n\n' + reply.text;
-            }
+            const body = await this.bodyFor(t, reply.text);
             const posted = t.rootId
                 ? await gh.reply(c.owner, c.repo, c.number, t.rootId, reply.text)
                 : await gh.comment(c.owner, c.repo, c.number, { body: body, sha: q.cs,
@@ -809,6 +835,33 @@ function activate(context) {
     reg('prReview.openThread', (t) => comments.open(t));
     reg('prReview.viewCommit', viewCommit);
     reg('prReview.openCommitMessage', openCommitMessage);
+    const composer = createComposer({
+        render: (text) => gh.renderMarkdown(current.owner, current.repo, text),
+        bodyFor: (t, text) => comments.bodyFor(t, text),
+        post: (t, text) => { comments.dropDraft(t); return comments.submit({ thread: t, text }); },
+        useText: (t, text) => comments.setDraft(t, text),
+        where: () => current ? current.owner + '/' + current.repo + ' #' + current.number : '',
+    });
+    // From the comment box: keep the text as a draft, then preview / rephrase it.
+    const fromBox = (fn) => async (reply) => {
+        comments.pending = (comments.pending || []).concat([reply.thread]);
+        comments.setDraft(reply.thread, reply.text);
+        await fn(reply).catch(errorBox);
+    };
+    // From a draft's own buttons (the comment object, with its edited text).
+    const fromDraft = (fn) => async (comment) => {
+        const t = comments.threadOf(comment);
+        if (!t) return;
+        const text = comments.draftText(comment);
+        comments.setDraft(t, text);
+        await fn({ thread: t, text }).catch(errorBox);
+    };
+    reg('prReview.previewComment', fromBox(composer.preview));
+    reg('prReview.rephraseComment', fromBox(composer.rephrase));
+    reg('prReview.previewDraft', fromDraft(composer.preview));
+    reg('prReview.rephraseDraft', fromDraft(composer.rephrase));
+    reg('prReview.postDraft', fromDraft((reply) => { comments.dropDraft(reply.thread); return comments.submit(reply); }));
+    reg('prReview.discardDraft', (comment) => { const t = comments.threadOf(comment); if (t) comments.dropDraft(t); });
     reg('prReview.wholePr', () => current && setView(current.view.kind === 'commit' ? 'one' : current.view.kind,
         current.view.kind === 'commit' ? current.view.to : current.view.from, current.view.to).catch(errorBox));
     reg('prReview.prComment', prComment);

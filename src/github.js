@@ -91,6 +91,17 @@ class GitHub {
         return this.request('POST', `/repos/${owner}/${repo}/pulls/${n}/comments`, { body, commit_id: sha, path, line, side });
     }
 
+    // GitHub's own rendering of a comment (gfm, with the repo for #refs and @mentions). Read only.
+    async renderMarkdown(owner, repo, text) {
+        const token = await this.token();
+        const headers = { Accept: 'text/html', 'Content-Type': 'application/json', 'User-Agent': 'pr-review-plus' };
+        if (token && !this.anonymousOwners.has(owner.toLowerCase())) headers.Authorization = 'Bearer ' + token;
+        const res = await fetch(API + '/markdown', { method: 'POST', headers,
+            body: JSON.stringify({ text, mode: 'gfm', context: owner + '/' + repo }) });
+        if (!res.ok) throw new Error('GitHub could not render the preview (' + res.status + ')');
+        return res.text();
+    }
+
     reply(owner, repo, n, commentId, body) {
         return this.request('POST', `/repos/${owner}/${repo}/pulls/${n}/comments/${commentId}/replies`, { body });
     }
