@@ -1,0 +1,50 @@
+// Integration test, run inside the editor:
+//   kiro --extensionDevelopmentPath=<repo> --extensionTestsPath=<repo>/test/suite.js
+// Opens a public PR, checks the views, a diff, the graph and the comments
+// (read only: nothing is posted), and writes the result to PR_REVIEW_RESULT.
+'use strict';
+const vscode = require('vscode');
+const fs = require('fs');
+
+exports.run = async function () {
+    const out = { steps: [] };
+    const step = (name, data) => out.steps.push({ name, ...data });
+    try {
+        const ext = vscode.extensions.getExtension('vladimiraerov.pr-review-plus');
+        await ext.activate();
+        const api = ext.exports;
+        const [owner, repo, n] = (process.env.PR_REVIEW_PR || 'cli/cli/15089').split('/');
+        await vscode.commands.executeCommand('prReview.openPr', owner, repo, +n);
+        const { current, prView, comments } = api.state();
+        step('opened', { pr: current && current.number, revisions: current && current.revs.length,
+            mirror: current && current.mirror.dir, files: current && current.files.map((f) => f.path + ' +' + f.add + ' -' + f.del) });
+        const roots = await prView.getChildren();
+        step('pr view', { items: roots.map((i) => i.label + ' | ' + (i.description || '')) });
+        const fileItems = await prView.getChildren(roots.find((i) => i.kind === 'files'));
+        step('file items', { items: fileItems.map((i) => i.label + ' | ' + i.description + ' | checkbox=' + i.checkboxState) });
+        await vscode.commands.executeCommand('prReview.openFile', current.files[0]);
+        await new Promise((r) => setTimeout(r, 1500));
+        const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
+        const right = tab && tab.input && tab.input.modified;
+        const doc = right && await vscode.workspace.openTextDocument(right);
+        step('diff editor', { title: tab && tab.label, rightScheme: right && right.scheme, rightLines: doc && doc.lineCount });
+        step('comments', { count: comments.count(), threads: comments.threads.length,
+            labels: comments.threads.map((t) => t.label + ' @ ' + decodeURIComponent(t.uri.path) + ':' + (t.range.start.line + 1)) });
+        if (comments.threads.length) {
+            await vscode.commands.executeCommand('prReview.openThread', comments.threads[0]);
+            await new Promise((r) => setTimeout(r, 1200));
+            step('open thread', { tab: vscode.window.tabGroups.activeTabGroup.activeTab.label });
+        }
+        // A range between the first and last revision.
+        if (current.revs.length > 1) {
+            await vscode.commands.executeCommand('prReview.openPr', owner, repo, +n);   // reload is fine
+        }
+        await vscode.commands.executeCommand('prReview.showGraph');
+        await new Promise((r) => setTimeout(r, 1000));
+        step('graph', { tab: vscode.window.tabGroups.activeTabGroup.activeTab.label });
+        out.ok = true;
+    } catch (e) {
+        out.ok = false; out.error = String(e && e.stack || e);
+    }
+    fs.writeFileSync(process.env.PR_REVIEW_RESULT || '/tmp/prr-result.json', JSON.stringify(out, null, 1));
+};

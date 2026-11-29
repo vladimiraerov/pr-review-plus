@@ -1,0 +1,78 @@
+{
+  "name": "pr-review-plus",
+  "displayName": "PR Review Plus",
+  "description": "Gerrit-style GitHub pull request review in Kiro and VS Code: revisions, conflict resolution, commit graph, viewed files and GitHub comments, on a local mirror.",
+  "version": "0.1.0",
+  "publisher": "vladimiraerov",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/vladimiraerov/pr-review-plus" },
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["SCM Providers", "Other"],
+  "keywords": ["github", "pull request", "code review", "gerrit", "revisions"],
+  "main": "./src/extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [{ "id": "prReview", "title": "PR Review", "icon": "media/icon.svg" }]
+    },
+    "views": {
+      "prReview": [
+        { "id": "prReview.repos", "name": "Repositories" },
+        { "id": "prReview.pr", "name": "Pull Request" }
+      ]
+    },
+    "commands": [
+      { "command": "prReview.openPrUrl", "title": "Review a Pull Request (paste URL)", "category": "PR Review", "icon": "$(link)" },
+      { "command": "prReview.addRepo", "title": "Add Repository", "category": "PR Review", "icon": "$(add)" },
+      { "command": "prReview.downloadRepo", "title": "Download Repository", "category": "PR Review", "icon": "$(cloud-download)" },
+      { "command": "prReview.refreshRepos", "title": "Refresh", "category": "PR Review", "icon": "$(refresh)" },
+      { "command": "prReview.refreshPr", "title": "Reload Pull Request", "category": "PR Review", "icon": "$(refresh)" },
+      { "command": "prReview.pickRevision", "title": "Choose Revision", "category": "PR Review", "icon": "$(versions)" },
+      { "command": "prReview.showGraph", "title": "Commit Graph", "category": "PR Review", "icon": "$(git-merge)" },
+      { "command": "prReview.prComment", "title": "Comment on the Pull Request (GitHub)", "category": "PR Review", "icon": "$(comment)" },
+      { "command": "prReview.openOnGitHub", "title": "Open on GitHub", "category": "PR Review", "icon": "$(github)" },
+      { "command": "prReview.createComment", "title": "Comment on GitHub", "category": "PR Review" },
+      { "command": "prReview.signIn", "title": "Sign in to GitHub", "category": "PR Review" },
+      { "command": "prReview.setToken", "title": "Set GitHub Token", "category": "PR Review" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "prReview.openPrUrl", "when": "view == prReview.repos", "group": "navigation@1" },
+        { "command": "prReview.addRepo", "when": "view == prReview.repos", "group": "navigation@2" },
+        { "command": "prReview.refreshRepos", "when": "view == prReview.repos", "group": "navigation@3" },
+        { "command": "prReview.pickRevision", "when": "view == prReview.pr", "group": "navigation@1" },
+        { "command": "prReview.prComment", "when": "view == prReview.pr", "group": "navigation@2" },
+        { "command": "prReview.openOnGitHub", "when": "view == prReview.pr", "group": "navigation@3" },
+        { "command": "prReview.refreshPr", "when": "view == prReview.pr", "group": "navigation@4" },
+        { "command": "prReview.signIn", "when": "view == prReview.pr || view == prReview.repos" },
+        { "command": "prReview.setToken", "when": "view == prReview.pr || view == prReview.repos" }
+      ],
+      "view/item/context": [
+        { "command": "prReview.downloadRepo", "when": "view == prReview.repos && viewItem == repoMissing", "group": "inline" }
+      ],
+      "comments/commentThread/context": [
+        { "command": "prReview.createComment", "when": "commentController == prReview.comments", "group": "inline" }
+      ],
+      "commandPalette": [
+        { "command": "prReview.createComment", "when": "false" },
+        { "command": "prReview.downloadRepo", "when": "false" }
+      ]
+    },
+    "configuration": {
+      "title": "PR Review Plus",
+      "properties": {
+        "prReview.mirrorRoot": {
+          "type": "string",
+          "default": "~/github-plugin-repos-mirror",
+          "description": "Where downloaded repositories are kept (one bare mirror per repo)."
+        },
+        "prReview.repos": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Repositories (owner/repo) listed in the PR Review view."
+        }
+      }
+    }
+  }
+}

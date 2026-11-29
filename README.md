@@ -1,0 +1,26 @@
+# PR Review Plus
+
+Gerrit-style GitHub pull request review in **Kiro** and **VS Code**. Everything runs on a local mirror of the repo, and your comments go straight to GitHub.
+
+## Features
+- **Revisions like patch sets:** view the PR as of any revision, what changed between two revisions, or the same while ignoring rebases (`git range-diff`).
+- **Conflict resolution:** how the conflicts of each merge commit were resolved (`git show --remerge-diff`).
+- **Commit graph:** the PR's branch next to its base branch.
+- **Files with Viewed checkboxes:** each file opens in the editor's own side-by-side diff. Viewed is kept locally and resets when a later revision changes the file.
+- **Comments, posted to GitHub:** see review comments on their lines, reply, or add new ones on the latest revision. Outdated comments show on the revision they were written on.
+- **Clear sources:** every view says whether its data comes from **GitHub** or from the **local mirror**.
+
+## Use
+1. Open the **PR Review** view in the activity bar.
+2. Paste a PR URL (🔗), or add a repository (+) and pick an open PR.
+3. A repository you haven't downloaded yet has a **Download** button. It is cloned into `~/github-plugin-repos-mirror/<owner>/<repo>.git` (setting `prReview.mirrorRoot`). Your own clones are never touched.
+
+To post comments, sign in to GitHub when asked, or run **PR Review: Set GitHub Token** with a token that has `repo` access. The token is kept in the editor's secret storage.
+
+## Install
+- **Kiro:** `kiro --install-extension pr-review-plus-<version>.vsix`
+- **VS Code:** `code --install-extension pr-review-plus-<version>.vsix`
+- **Build the .vsix:** `npx @vscode/vsce package`
+
+## License
+MIT

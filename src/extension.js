@@ -1,0 +1,604 @@
+// PR Review Plus: Gerrit-style pull request review in Kiro / VS Code.
+//
+// GitHub (API) provides the PR, its revisions, open PRs and review comments,
+// and receives new comments. Everything else (diffs, file contents, conflict
+// resolution, range-diff, the commit graph) is computed by git on a local
+// mirror under prReview.mirrorRoot. Every view says which of the two it uses.
+
+'use strict';
+
+const vscode = require('vscode');
+const fs = require('fs');
+const path = require('path');
+const { Mirror, expandHome } = require('./mirror');
+const { GitHub, revisionsFromTimeline, parsePrUrl } = require('./github');
+const { topoOrder, layout } = require('./graphLayout');
+
+const SRC_GITHUB = 'GitHub';
+const SRC_LOCAL = 'local mirror';
+const SCHEME = 'prreview';          // file content at a commit, for diff editors
+const TEXT_SCHEME = 'prreview-text'; // generated text: conflict resolution, range-diff
+
+let ctx, gh, reposView, prView, comments;
+let current = null;                 // the PR being reviewed (see openPr)
+const textDocs = new Map();         // TEXT_SCHEME uri -> content
+
+// ------------------------------------------------------------------ helpers
+
+function mirrorRoot() {
+    return vscode.workspace.getConfiguration('prReview').get('mirrorRoot') || '~/github-plugin-repos-mirror';
+}
+
+async function token(interactive) {
+    if (process.env.PR_REVIEW_TOKEN) return process.env.PR_REVIEW_TOKEN;   // tests and CI
+    const pat = await ctx.secrets.get('prReview.token');
+    if (pat) return pat;
+    try {
+        const s = await vscode.authentication.getSession('github', ['repo'],
+            interactive ? { createIfNone: true } : { silent: true });
+        return s ? s.accessToken : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+function mirrorFor(owner, repo) {
+    return new Mirror(mirrorRoot(), owner, repo, () => token(false));
+}
+
+function short(sha) { return sha.slice(0, 7); }
+
+function fileUri(o, r, n, sha, file, side, latest) {
+    return vscode.Uri.from({ scheme: SCHEME, path: '/' + file,
+        query: JSON.stringify({ o, r, n, sha, side, latest: !!latest }) });
+}
+
+function readQuery(uri) {
+    try { return JSON.parse(uri.query); } catch (e) { return {}; }
+}
+
+function showText(name, content) {
+    const uri = vscode.Uri.from({ scheme: TEXT_SCHEME, path: '/' + name, query: String(Date.now()) });
+    textDocs.set(uri.toString(), content);
+    return vscode.workspace.openTextDocument(uri)
+        .then((doc) => vscode.languages.setTextDocumentLanguage(doc, 'diff'))
+        .then((doc) => vscode.window.showTextDocument(doc, { preview: false }));
+}
+
+function sourceHeader(lines) {
+    return lines.map((l) => '# ' + l).join('\n') + '\n\n';
+}
+
+async function withProgress(title, fn) {
+    return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: false }, fn);
+}
+
+function errorBox(e) {
+    vscode.window.showErrorMessage('PR Review: ' + (e && e.message ? e.message : String(e)));
+}
+
+// ------------------------------------------------------------ repositories
+
+class ReposTree {
+    constructor() { this.changed = new vscode.EventEmitter(); this.onDidChangeTreeData = this.changed.event; this.pulls = new Map(); }
+    refresh() { this.pulls.clear(); this.changed.fire(); }
+
+    repos() {
+        const listed = vscode.workspace.getConfiguration('prReview').get('repos') || [];
+        const found = [];
+        const root = expandHome(mirrorRoot());
+        if (fs.existsSync(root)) {
+            for (const owner of fs.readdirSync(root)) {
+                const dir = path.join(root, owner);
+                if (!fs.statSync(dir).isDirectory()) continue;
+                for (const r of fs.readdirSync(dir)) if (r.endsWith('.git')) found.push(owner + '/' + r.slice(0, -4));
+            }
+        }
+        return [...new Set([...listed, ...found])].sort();
+    }
+
+    getTreeItem(el) { return el; }
+
+    async getChildren(el) {
+        if (!el) {
+            const items = this.repos().map((full) => {
+                const [owner, repo] = full.split('/');
+                const have = mirrorFor(owner, repo).exists();
+                const it = new vscode.TreeItem(full, vscode.TreeItemCollapsibleState.Collapsed);
+                it.owner = owner; it.repo = repo;
+                it.contextValue = have ? 'repoPresent' : 'repoMissing';
+                it.iconPath = new vscode.ThemeIcon(have ? 'repo' : 'cloud-download');
+                it.description = have ? 'downloaded' : 'not downloaded';
+                it.tooltip = have ? 'Local mirror: ' + mirrorFor(owner, repo).dir : 'Not downloaded yet: use the download button';
+                return it;
+            });
+            if (!items.length) {
+                const hint = new vscode.TreeItem('Add a repository, or open a PR by URL');
+                hint.command = { command: 'prReview.openPrUrl', title: 'Open PR' };
+                return [hint];
+            }
+            return items;
+        }
+        if (el.owner && !el.pr) {
+            try {
+                const pulls = await gh.openPulls(el.owner, el.repo);
+                if (!pulls.length) return [new vscode.TreeItem('No open pull requests (' + SRC_GITHUB + ')')];
+                return pulls.map((p) => {
+                    const it = new vscode.TreeItem('#' + p.number + ' ' + p.title);
+                    it.pr = p.number;
+                    it.description = p.user.login + ' · ' + SRC_GITHUB;
+                    it.tooltip = p.title + '\nfrom ' + p.head.label + ' into ' + p.base.ref + '\nSource: ' + SRC_GITHUB;
+                    it.iconPath = new vscode.ThemeIcon('git-pull-request');
+                    it.command = { command: 'prReview.openPr', title: 'Review', arguments: [el.owner, el.repo, p.number] };
+                    return it;
+                });
+            } catch (e) {
+                return [new vscode.TreeItem('Could not list PRs: ' + e.message)];
+            }
+        }
+        return [];
+    }
+}
+
+// --------------------------------------------------------------- the PR
+
+// current = {owner, repo, number, pr, revs, base (current base tip), mirror,
+//            view: {kind: 'one'|'range', from, to, left, right, label}, files, merges, threads}
+
+function viewLabel(v) {
+    const n = current.revs.length;
+    return v.kind === 'one' ? 'Revision ' + (v.to + 1) + ' of ' + n : 'Revision ' + (v.from + 1) + ' → ' + (v.to + 1);
+}
+
+async function setView(kind, from, to) {
+    const c = current, revs = c.revs;
+    let left, right;
+    if (kind === 'one') { right = revs[to].sha; left = await c.mirror.mergeBase(right, c.base); }
+    else { left = revs[from].sha; right = revs[to].sha; }
+    c.view = { kind, from, to, left, right, latest: kind === 'one' && to === revs.length - 1 };
+    c.files = await c.mirror.changedFiles(left, right);
+    prView.refresh();
+}
+
+async function openPr(owner, repo, number) {
+    try {
+        const m = mirrorFor(owner, repo);
+        if (!m.exists()) {
+            const go = await vscode.window.showInformationMessage(
+                owner + '/' + repo + ' is not downloaded. Download it to ' + mirrorRoot() + ' to review it locally?', 'Download');
+            if (go !== 'Download') return;
+            await withProgress('Downloading ' + owner + '/' + repo + '…', () => m.download());
+            reposView.refresh();
+        }
+        await withProgress('Loading PR #' + number + '…', async () => {
+            const pr = await gh.pull(owner, repo, number);
+            let revs = revisionsFromTimeline(await gh.timeline(owner, repo, number));
+            if (!revs.length || revs[revs.length - 1].sha !== pr.head.sha) revs.push({ sha: pr.head.sha, how: 'current head', date: pr.updated_at });
+            await m.ensure(number, [...new Set([...revs.map((r) => r.sha), pr.base.sha])], pr.base.ref);
+            const baseTip = (await m.git(['rev-parse', '--verify', '--quiet', 'refs/heads/' + pr.base.ref], { allowFail: true })).stdout.trim() || pr.base.sha;
+            const commits = await gh.pullCommits(owner, repo, number);
+            current = { owner, repo, number, pr, revs, base: baseTip, mirror: m,
+                merges: commits.filter((x) => x.parents.length === 2).map((x) => ({ sha: x.sha, subject: x.commit.message.split('\n')[0] })) };
+            await setView('one', 0, revs.length - 1);
+            await comments.load();
+        });
+        vscode.commands.executeCommand('prReview.pr.focus');
+    } catch (e) { errorBox(e); }
+}
+
+class PrTree {
+    constructor() { this.changed = new vscode.EventEmitter(); this.onDidChangeTreeData = this.changed.event; }
+    refresh() { this.changed.fire(); }
+    getTreeItem(el) { return el; }
+
+    async getChildren(el) {
+        const c = current;
+        if (!c) {
+            const it = new vscode.TreeItem('Open a PR from Repositories, or paste a PR URL');
+            it.command = { command: 'prReview.openPrUrl', title: 'Open PR' };
+            return [it];
+        }
+        if (!el) {
+            const head = new vscode.TreeItem('#' + c.number + ' ' + c.pr.title);
+            head.description = c.pr.user.login + ' · ' + SRC_GITHUB;
+            head.tooltip = c.owner + '/' + c.repo + '\n' + c.pr.head.label + ' → ' + c.pr.base.ref + '\nSource: ' + SRC_GITHUB;
+            head.iconPath = new vscode.ThemeIcon('git-pull-request');
+            head.command = { command: 'vscode.open', title: 'Open on GitHub', arguments: [vscode.Uri.parse(c.pr.html_url)] };
+
+            const rev = new vscode.TreeItem(viewLabel(c.view));
+            rev.description = 'revisions from ' + SRC_GITHUB + ' · click to choose';
+            rev.iconPath = new vscode.ThemeIcon('versions');
+            rev.command = { command: 'prReview.pickRevision', title: 'Choose revision' };
+
+            const files = new vscode.TreeItem('Files (' + c.files.length + ')', vscode.TreeItemCollapsibleState.Expanded);
+            files.kind = 'files';
+            files.description = short(c.view.left) + ' → ' + short(c.view.right) + ' · ' + SRC_LOCAL;
+            files.tooltip = 'Diffs computed by git on the local mirror ' + c.mirror.dir;
+
+            const graph = new vscode.TreeItem('Commit graph');
+            graph.description = SRC_LOCAL;
+            graph.iconPath = new vscode.ThemeIcon('git-merge');
+            graph.command = { command: 'prReview.showGraph', title: 'Commit graph' };
+
+            const out = [head, rev, files];
+            if (c.merges.length) {
+                const merges = new vscode.TreeItem('Conflict resolution (' + c.merges.length + ')', vscode.TreeItemCollapsibleState.Collapsed);
+                merges.kind = 'merges';
+                merges.description = SRC_LOCAL;
+                merges.tooltip = 'How the conflicts of each merge commit were resolved (git show --remerge-diff on the local mirror)';
+                out.push(merges);
+            }
+            out.push(graph);
+            const cm = new vscode.TreeItem('Comments (' + comments.count() + ')', vscode.TreeItemCollapsibleState.Collapsed);
+            cm.kind = 'comments';
+            cm.description = SRC_GITHUB + (c.view.latest ? '' : ' · choose the latest revision to comment');
+            cm.tooltip = 'Review comments on GitHub. New comments and replies are posted to GitHub.';
+            out.push(cm);
+            return out;
+        }
+        if (el.kind === 'files') {
+            return Promise.all(c.files.map(async (f) => {
+                const it = new vscode.TreeItem(path.basename(f.path));
+                it.description = path.dirname(f.path) === '.' ? '' : path.dirname(f.path);
+                it.description += (f.add == null ? ' · binary' : '  +' + f.add + ' −' + f.del);
+                it.tooltip = f.path + ' (' + f.status + ')\nDiff: ' + SRC_LOCAL + '\nViewed: kept locally';
+                it.resourceUri = vscode.Uri.file('/' + f.path);
+                it.file = f;
+                it.checkboxState = (await isViewed(f)) ? vscode.TreeItemCheckboxState.Checked : vscode.TreeItemCheckboxState.Unchecked;
+                it.command = { command: 'prReview.openFile', title: 'Open diff', arguments: [f] };
+                return it;
+            }));
+        }
+        if (el.kind === 'merges') {
+            return c.merges.map((m) => {
+                const it = new vscode.TreeItem(short(m.sha) + ' ' + m.subject);
+                it.description = SRC_LOCAL;
+                it.iconPath = new vscode.ThemeIcon('git-merge');
+                it.command = { command: 'prReview.conflictResolution', title: 'Conflict resolution', arguments: [m.sha] };
+                return it;
+            });
+        }
+        if (el.kind === 'comments') return comments.treeItems();
+        return [];
+    }
+}
+
+// Viewed, kept locally per PR and file, for the file's content at the right
+// side: a file that changes in a later revision shows unviewed again.
+async function blobAt(sha, file) {
+    const r = await current.mirror.git(['rev-parse', '--verify', '--quiet', sha + ':' + file], { allowFail: true });
+    return r.stdout.trim();
+}
+
+function viewedKey(f) { return 'viewed:' + current.owner + '/' + current.repo + '#' + current.number + ':' + f.path; }
+
+async function isViewed(f) {
+    const stored = ctx.globalState.get(viewedKey(f));
+    return !!stored && stored === (await blobAt(current.view.right, f.path) || 'deleted');
+}
+
+async function setViewed(f, on) {
+    await ctx.globalState.update(viewedKey(f), on ? (await blobAt(current.view.right, f.path) || 'deleted') : undefined);
+}
+
+// --------------------------------------------------------------- commands
+
+async function pickRevision() {
+    const c = current;
+    if (!c) return;
+    const n = c.revs.length;
+    const desc = (r) => r.how + (r.date ? ' · ' + new Date(r.date).toLocaleString() : '');
+    const items = [];
+    c.revs.forEach((r, i) => items.push({ label: 'Revision ' + (i + 1) + (i === n - 1 ? ' (latest)' : ''),
+        description: short(r.sha) + ' · ' + desc(r), detail: 'The PR as of this revision, against its base. Diff: ' + SRC_LOCAL, kind: 'one', i }));
+    if (n > 1) {
+        items.push({ label: 'Between revisions', kind: vscode.QuickPickItemKind.Separator });
+        for (let i = 0; i < n - 1; i++) {
+            items.push({ label: 'Revision ' + (i + 1) + ' → ' + n, description: short(c.revs[i].sha) + ' → ' + short(c.revs[n - 1].sha),
+                detail: 'What changed between the two revisions. Diff: ' + SRC_LOCAL, kind: 'range', i });
+            items.push({ label: 'Revision ' + (i + 1) + ' → ' + n + ', ignoring rebases', description: 'git range-diff',
+                detail: 'Commits matched across the two revisions; a rebase alone shows as unchanged. ' + SRC_LOCAL, kind: 'rangediff', i });
+        }
+    }
+    const pick = await vscode.window.showQuickPick(items, { title: 'PR #' + c.number + ' · revisions from ' + SRC_GITHUB, matchOnDescription: true });
+    if (!pick) return;
+    try {
+        if (pick.kind === 'one') await setView('one', pick.i, pick.i);
+        else if (pick.kind === 'range') await setView('range', pick.i, n - 1);
+        else {
+            const text = await c.mirror.rangeDiff(c.revs[pick.i].sha, c.revs[n - 1].sha, c.base);
+            await showText('range-diff ' + (pick.i + 1) + '-' + n + '.diff', sourceHeader([
+                'PR #' + c.number + ': revision ' + (pick.i + 1) + ' → ' + n + ', ignoring rebases',
+                'Source: ' + SRC_LOCAL + ' (git range-diff in ' + c.mirror.dir + ')',
+                '= unchanged commit, ! changed, < dropped, > added']) + (text || '(no commits)\n'));
+        }
+    } catch (e) { errorBox(e); }
+}
+
+async function openFile(f) {
+    const c = current, v = c.view;
+    const left = fileUri(c.owner, c.repo, c.number, v.left, f.oldPath || f.path, 'LEFT', v.latest);
+    const right = fileUri(c.owner, c.repo, c.number, v.right, f.path, 'RIGHT', v.latest);
+    const title = path.basename(f.path) + ' (' + viewLabel(v) + ') · ' + SRC_LOCAL;
+    await vscode.commands.executeCommand('vscode.diff', left, right, title, { preview: true });
+}
+
+async function conflictResolution(sha) {
+    const c = current;
+    try {
+        const parents = await c.mirror.parents(sha);
+        const text = await c.mirror.remergeDiff(sha);
+        await showText('conflict-resolution ' + short(sha) + '.diff', sourceHeader([
+            'Conflict resolution of merge ' + short(sha) + ' (parents ' + parents.map(short).join(', ') + ')',
+            'How the conflicts were resolved: the merge result against git\'s own automatic merge of its parents.',
+            'Source: ' + SRC_LOCAL + ' (git show --remerge-diff in ' + c.mirror.dir + ')']) +
+            (text.trim() ? text : '(no manual changes: the merge is exactly what git merges automatically)\n'));
+    } catch (e) { errorBox(e); }
+}
+
+async function showGraph() {
+    const c = current;
+    if (!c) return;
+    try {
+        const g = await c.mirror.graphCommits(c.pr.head.sha, c.base);
+        const bySha = new Map(g.commits.map((x) => [x.sha, x]));
+        const lay = layout(topoOrder(bySha, [c.pr.head.sha, c.base], g.bottom));
+        const refs = new Map();
+        const add = (sha, name, kind) => { if (!refs.has(sha)) refs.set(sha, []); refs.get(sha).push({ name, kind }); };
+        add(c.pr.head.sha, 'pr/' + c.number, 'head');
+        add(c.base, c.pr.base.ref, 'base');
+        add(g.mergeBase, 'merge-base', 'mb');
+        const panel = vscode.window.createWebviewPanel('prReview.graph', 'Commit graph · #' + c.number, vscode.ViewColumn.Active, { enableScripts: false });
+        panel.webview.html = graphHtml(lay, refs, c, g);
+    } catch (e) { errorBox(e); }
+}
+
+function esc(s) { return String(s).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch])); }
+
+function graphHtml(g, refs, c, info) {
+    const COLORS = ['#e5534b', '#57ab5a', '#c69026', '#539bf5', '#b083f0', '#39c5cf', '#e0823d', '#d16d9e'];
+    const ROW = 22, LANE = 14, PAD = 8, gw = PAD * 2 + g.width * LANE;
+    const x = (col) => PAD + col * LANE + LANE / 2, y = (r) => r * ROW + ROW / 2;
+    let svg = '';
+    for (const e of g.edges) {
+        const color = COLORS[e.color % COLORS.length], p0 = e.points[0];
+        if (e.stub) { svg += `<line x1="${x(p0[0])}" y1="${y(p0[1])}" x2="${x(p0[0])}" y2="${y(p0[1]) + ROW * 0.6}" stroke="${color}" stroke-width="2" stroke-dasharray="2 3"/>`; continue; }
+        let d = 'M' + x(p0[0]) + ' ' + y(p0[1]);
+        for (let i = 1; i < e.points.length; i++) {
+            const a = e.points[i - 1], b = e.points[i];
+            d += a[0] === b[0] ? ` L${x(b[0])} ${y(b[1])}` : ` C${x(a[0])} ${y(a[1]) + ROW * 0.6} ${x(b[0])} ${y(b[1]) - ROW * 0.6} ${x(b[0])} ${y(b[1])}`;
+        }
+        svg += `<path d="${d}" stroke="${color}" stroke-width="2" fill="none"/>`;
+    }
+    g.rows.forEach((row, r) => {
+        const color = COLORS[row.color % COLORS.length];
+        svg += `<circle cx="${x(row.col)}" cy="${y(r)}" r="4" stroke="${color}" stroke-width="2" style="fill:${row.commit.parents.length > 1 ? 'var(--vscode-editor-background)' : color}"/>`;
+    });
+    const rows = g.rows.map((row) => {
+        const cm = row.commit;
+        const pills = (refs.get(cm.sha) || []).map((ref) => `<span class="ref ${ref.kind}">${esc(ref.name)}</span>`).join('');
+        return `<div class="row"><span class="sha">${cm.sha.slice(0, 7)}</span>${pills}<span class="subj">${esc(cm.subject)}</span><span class="meta">${esc(cm.author)}, ${new Date(cm.date).toLocaleDateString()}</span></div>`;
+    }).join('');
+    return `<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
+<style>
+body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);background:var(--vscode-editor-background);margin:0;padding:12px 16px}
+h3{margin:0 0 2px;font-size:14px} .sub{color:var(--vscode-descriptionForeground);font-size:12px;margin-bottom:10px}
+.body{position:relative} svg{position:absolute;left:0;top:0}
+.row{height:${ROW}px;display:flex;align-items:center;gap:6px;white-space:nowrap;font-size:12px;padding-left:${gw}px}
+.row:hover{background:var(--vscode-list-hoverBackground)}
+.sha{font-family:var(--vscode-editor-font-family);color:var(--vscode-descriptionForeground)}
+.subj{overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0} .meta{color:var(--vscode-descriptionForeground)}
+.ref{font-family:var(--vscode-editor-font-family);font-size:11px;padding:0 6px;border-radius:6px;background:var(--vscode-badge-background);color:var(--vscode-badge-foreground)}
+.ref.head{background:#2ea04333;color:#3fb950;font-weight:600} .ref.mb{background:#8250df33;color:#a371f7}
+</style></head><body>
+<h3>Commit graph · #${c.number} ${esc(c.pr.title)}</h3>
+<div class="sub">${esc(c.pr.base.ref)} … ${esc(c.pr.head.label)} · ${info.aheadCount} ahead · Source: ${SRC_LOCAL} (git log in ${esc(c.mirror.dir)})</div>
+<div class="body"><svg width="${gw}" height="${g.rows.length * ROW}">${svg}</svg>${rows}</div>
+</body></html>`;
+}
+
+// --------------------------------------------------------------- comments
+
+// GitHub review comments as editor comment threads on the latest revision's
+// diff (RIGHT = PR head, LEFT = merge base), plus posting new ones and replies.
+class Comments {
+    constructor() {
+        this.ctl = vscode.comments.createCommentController('prReview.comments', 'PR Review (GitHub)');
+        this.ctl.commentingRangeProvider = {
+            provideCommentingRanges: (doc) => {
+                if (doc.uri.scheme !== SCHEME || !readQuery(doc.uri).latest) return [];
+                return [new vscode.Range(0, 0, Math.max(0, doc.lineCount - 1), 0)];
+            },
+        };
+        this.ctl.options = { placeHolder: 'Comment on GitHub (posted when you press Comment)', prompt: 'Comment on GitHub' };
+        this.threads = [];
+        this.raw = [];
+    }
+
+    count() { return this.raw.length; }
+
+    toComment(c) {
+        return { body: new vscode.MarkdownString(c.body), mode: vscode.CommentMode.Preview,
+            author: { name: c.user.login + ' · ' + SRC_GITHUB }, timestamp: new Date(c.created_at), githubId: c.id };
+    }
+
+    async load() {
+        this.threads.forEach((t) => t.dispose());
+        this.threads = [];
+        const c = current;
+        this.raw = await gh.reviewComments(c.owner, c.repo, c.number);
+        const mb = await c.mirror.mergeBase(c.pr.head.sha, c.base);
+        const roots = new Map();
+        for (const cm of this.raw) {
+            const root = cm.in_reply_to_id || cm.id;
+            if (!roots.has(root)) roots.set(root, []);
+            roots.get(root).push(cm);
+        }
+        for (const [, list] of roots) {
+            const first = list[0];
+            const side = first.side || 'RIGHT';
+            let uri, line, outdated = first.line == null;
+            if (!outdated) {
+                uri = fileUri(c.owner, c.repo, c.number, side === 'LEFT' ? mb : c.pr.head.sha, first.path, side, true);
+                line = first.line;
+            } else {
+                // Outdated: shown, like Gerrit, on the revision it was written on.
+                const sha = first.original_commit_id;
+                if (!(await c.mirror.has(sha))) await c.mirror.ensure(c.number, [sha]).catch(() => {});
+                const leftSha = side === 'LEFT' ? await c.mirror.mergeBase(sha, c.base).catch(() => sha) : sha;
+                uri = fileUri(c.owner, c.repo, c.number, leftSha, first.path, side, false);
+                line = first.original_line || 1;
+            }
+            const t = this.ctl.createCommentThread(uri, new vscode.Range(line - 1, 0, line - 1, 0), list.map((x) => this.toComment(x)));
+            t.label = SRC_GITHUB + (outdated ? ' · outdated (written on ' + short(first.original_commit_id) + ')' : '');
+            t.canReply = true;
+            t.rootId = first.id;
+            t.outdated = outdated;
+            t.commitSha = outdated ? first.original_commit_id : c.pr.head.sha;
+            t.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
+            this.threads.push(t);
+        }
+        prView.refresh();
+    }
+
+    treeItems() {
+        if (!this.raw.length) return [new vscode.TreeItem('No review comments (' + SRC_GITHUB + ')')];
+        return this.threads.map((t) => {
+            const first = t.comments[0];
+            const it = new vscode.TreeItem(path.basename(t.uri.path) + ':' + (t.range.start.line + 1));
+            it.description = (t.outdated ? 'outdated · ' : '') + first.author.name.split(' ·')[0] + ': ' + first.body.value.split('\n')[0].slice(0, 60);
+            it.tooltip = first.body.value + '\n\nSource: ' + SRC_GITHUB;
+            it.iconPath = new vscode.ThemeIcon(t.outdated ? 'comment' : 'comment-discussion');
+            it.command = { command: 'prReview.openThread', title: 'Open', arguments: [t] };
+            return it;
+        });
+    }
+
+    // Opens the diff a thread belongs to (the latest revision, or for an
+    // outdated one the revision it was written on) at the thread's line.
+    async open(t) {
+        const c = current, q = readQuery(t.uri), file = decodeURIComponent(t.uri.path.slice(1));
+        const rightSha = q.side === 'LEFT' ? (t.outdated ? t.commitSha : c.pr.head.sha) : q.sha;
+        const leftSha = q.side === 'LEFT' ? q.sha : await c.mirror.mergeBase(rightSha, c.base);
+        const left = fileUri(c.owner, c.repo, c.number, leftSha, file, 'LEFT', q.latest);
+        const right = fileUri(c.owner, c.repo, c.number, rightSha, file, 'RIGHT', q.latest);
+        await vscode.commands.executeCommand('vscode.diff', left, right,
+            path.basename(file) + (t.outdated ? ' (outdated comment, ' + short(t.commitSha) + ')' : ' (latest)') + ' · ' + SRC_LOCAL,
+            { selection: t.range });
+    }
+
+    // From the comment widget: a new thread (no rootId yet) or a reply.
+    async submit(reply) {
+        const c = current, t = reply.thread;
+        if (!c) return;
+        const q = readQuery(t.uri);
+        if (!t.rootId && !q.latest) { vscode.window.showWarningMessage('New comments go on the latest revision: choose it in the PR view first.'); return; }
+        if (!(await token(true))) { vscode.window.showErrorMessage('Sign in to GitHub (or set a token) to post comments.'); return; }
+        try {
+            const posted = t.rootId
+                ? await gh.reply(c.owner, c.repo, c.number, t.rootId, reply.text)
+                : await gh.comment(c.owner, c.repo, c.number, { body: reply.text, sha: c.pr.head.sha,
+                    path: decodeURIComponent(t.uri.path.slice(1)), line: t.range.start.line + 1, side: q.side });
+            if (!t.rootId) { t.rootId = posted.id; t.label = SRC_GITHUB; t.canReply = true; this.threads.push(t); }
+            t.comments = [...t.comments, this.toComment(posted)];
+            this.raw.push(posted);
+            prView.refresh();
+            vscode.window.setStatusBarMessage('Comment posted to GitHub', 4000);
+        } catch (e) {
+            errorBox(new Error('could not post to GitHub: ' + e.message +
+                (e.status === 422 ? ' (GitHub only accepts comments on lines that are part of the PR diff)' : '')));
+        }
+    }
+}
+
+async function prComment() {
+    const c = current;
+    if (!c) return;
+    const body = await vscode.window.showInputBox({ title: 'Comment on PR #' + c.number + ' (posted to GitHub)', prompt: 'Markdown is fine', ignoreFocusOut: true });
+    if (!body) return;
+    if (!(await token(true))) return;
+    try {
+        await gh.conversationComment(c.owner, c.repo, c.number, body);
+        vscode.window.showInformationMessage('Comment posted to GitHub on #' + c.number);
+    } catch (e) { errorBox(e); }
+}
+
+// --------------------------------------------------------------- activate
+
+function activate(context) {
+    ctx = context;
+    gh = new GitHub(() => token(false));
+    reposView = new ReposTree();
+    prView = new PrTree();
+    comments = new Comments();
+
+    context.subscriptions.push(
+        vscode.workspace.registerTextDocumentContentProvider(SCHEME, {
+            provideTextDocumentContent: async (uri) => {
+                const q = readQuery(uri);
+                const m = mirrorFor(q.o, q.r);
+                return m.show(q.sha, decodeURIComponent(uri.path.slice(1)));
+            },
+        }),
+        vscode.workspace.registerTextDocumentContentProvider(TEXT_SCHEME, {
+            provideTextDocumentContent: (uri) => textDocs.get(uri.toString()) || '',
+        }),
+        vscode.window.registerTreeDataProvider('prReview.repos', reposView),
+        comments.ctl,
+    );
+    const pv = vscode.window.createTreeView('prReview.pr', { treeDataProvider: prView, showCollapseAll: true });
+    pv.onDidChangeCheckboxState(async (e) => {
+        for (const [item, state] of e.items) if (item.file) await setViewed(item.file, state === vscode.TreeItemCheckboxState.Checked);
+    });
+    context.subscriptions.push(pv);
+
+    const reg = (id, fn) => context.subscriptions.push(vscode.commands.registerCommand(id, fn));
+    reg('prReview.openPr', openPr);
+    reg('prReview.openPrUrl', async () => {
+        const url = await vscode.window.showInputBox({ title: 'Review a pull request', prompt: 'Paste a GitHub PR URL', placeHolder: 'https://github.com/owner/repo/pull/123', ignoreFocusOut: true });
+        const p = url && parsePrUrl(url);
+        if (url && !p) vscode.window.showErrorMessage('Not a GitHub pull request URL');
+        if (p) openPr(p.owner, p.repo, p.number);
+    });
+    reg('prReview.addRepo', async () => {
+        const v = await vscode.window.showInputBox({ title: 'Add a repository', prompt: 'owner/repo or a GitHub URL', ignoreFocusOut: true });
+        const m = v && v.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').match(/^([^/\s]+)\/([^/\s]+)/);
+        if (!m) return;
+        const cfg = vscode.workspace.getConfiguration('prReview');
+        const list = new Set(cfg.get('repos') || []);
+        list.add(m[1] + '/' + m[2]);
+        await cfg.update('repos', [...list], vscode.ConfigurationTarget.Global);
+        reposView.refresh();
+    });
+    reg('prReview.downloadRepo', async (item) => {
+        try {
+            await withProgress('Downloading ' + item.owner + '/' + item.repo + ' to ' + mirrorRoot() + '…', () => mirrorFor(item.owner, item.repo).download());
+            reposView.refresh();
+        } catch (e) { errorBox(e); }
+    });
+    reg('prReview.refreshRepos', () => reposView.refresh());
+    reg('prReview.refreshPr', () => current && openPr(current.owner, current.repo, current.number));
+    reg('prReview.pickRevision', pickRevision);
+    reg('prReview.openFile', openFile);
+    reg('prReview.conflictResolution', conflictResolution);
+    reg('prReview.showGraph', showGraph);
+    reg('prReview.createComment', (reply) => comments.submit(reply));
+    reg('prReview.openThread', (t) => comments.open(t));
+    reg('prReview.prComment', prComment);
+    reg('prReview.openOnGitHub', () => current && vscode.env.openExternal(vscode.Uri.parse(current.pr.html_url)));
+    reg('prReview.setToken', async () => {
+        const t = await vscode.window.showInputBox({ title: 'GitHub token for PR Review', prompt: 'Needs repo access to post comments. Stored in the editor\'s secret storage. Leave empty to remove.', password: true, ignoreFocusOut: true });
+        if (t === undefined) return;
+        if (t) await ctx.secrets.store('prReview.token', t.trim()); else await ctx.secrets.delete('prReview.token');
+        vscode.window.showInformationMessage(t ? 'GitHub token saved' : 'GitHub token removed');
+    });
+    reg('prReview.signIn', async () => { if (await token(true)) vscode.window.showInformationMessage('Signed in to GitHub'); });
+    return { state };
+}
+
+function deactivate() {}
+
+// For the integration test (test/suite.js).
+function state() { return { current, prView, comments }; }
+
+module.exports = { activate, deactivate, state };
