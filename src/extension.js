@@ -225,7 +225,22 @@ async function setView(kind, from, to) {
     // The commits of the revision on the right, for the Commits list.
     c.commitsOf = to;
     c.commits = await c.mirror.commitsBetween(await c.mirror.mergeBase(revs[to].sha, c.base), revs[to].sha);
+    await updateCommentPrompt();
     prView.refresh();
+}
+
+// The text in an empty comment box says where the comment goes and, in a
+// single commit, the header it will start with.
+async function updateCommentPrompt() {
+    const c = current;
+    if (!c || !comments) return;
+    let text = 'Comment on GitHub · ' + viewLabel(c.view);
+    if (c.view.kind === 'range') text = 'Read only in a comparison: open a revision or a commit to comment';
+    if (c.view.kind === 'commit') {
+        const h = await commitHeader(c.view.right);
+        text = 'Header: 💬 Commented on commit ' + h.sha7 + ': ' + h.subject.replace(/\\/g, '');
+    }
+    comments.ctl.options = { prompt: text, placeHolder: text };
 }
 
 // One commit on its own: its changes against its first parent.
@@ -238,6 +253,7 @@ async function viewCommit(sha) {
         const keep = { from: c.view.from, to: c.view.to };
         c.view = { kind: 'commit', from: keep.from, to: keep.to, left, right: sha, latest: false, merge: parents.length > 1 };
         c.files = await c.mirror.changedFiles(left, sha);
+        await updateCommentPrompt();
         prView.refresh();
     } catch (e) { errorBox(e); }
 }

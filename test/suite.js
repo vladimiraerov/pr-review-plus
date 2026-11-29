@@ -44,6 +44,7 @@ exports.run = async function () {
         const st = api.state().current;
         const one = st.commits[0];
         await vscode.commands.executeCommand('prReview.viewCommit', one.sha);
+        step('comment box prompt in commit', { prompt: comments.ctl.options.prompt });
         const roots2 = await prView.getChildren();
         step('single commit', { commits: st.commits.map((x) => x.sha.slice(0, 7) + ' ' + x.subject.slice(0, 40)),
             filesLabel: roots2.find((i) => i.kind === 'files').label + ' | ' + roots2.find((i) => i.kind === 'files').description,
