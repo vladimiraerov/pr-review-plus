@@ -43,6 +43,7 @@ Pick a commit in **Commits** to see only its own changes. **Whole PR** switches 
 
 ### Comments, posted to GitHub
 Review comments show on their lines, and you can reply or start new threads on any revision or commit. They are posted to the PR on GitHub. Outdated comments show on the revision they were written on.
+A comment started while viewing a single commit begins with a link to that commit and its title, so readers on GitHub know which commit it is about.
 
 ![Comments](media/screenshots/comments.png)
 

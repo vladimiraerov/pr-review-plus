@@ -19,7 +19,17 @@ const SRC_LOCAL = 'local mirror';
 const SCHEME = 'prreview';          // file content at a commit, for diff editors
 const TEXT_SCHEME = 'prreview-text'; // generated text: conflict resolution, range-diff
 const COMMIT_MSG = 'COMMIT_MSG';      // the commit message, listed like a file
-const MSG_MARK = /^> \*\*Commit message\*\* of `([0-9a-f]{7,40})`, line (\d+):/;
+// Header of a general comment on a commit message; the older form is still read.
+const MSG_MARK = /^> (?:💬 )?\*\*Commit message\*\* of (?:commit )?\[?`([0-9a-f]{7,40})`(?:\]\([^)]*\))?(?: · [^\n]*?)?, line (\d+):/;
+
+// "💬 Commented on commit [abc1234](link): subject", for comments made in a single commit.
+async function commitHeader(sha) {
+    const c = current;
+    const known = (c.commits || []).find((x) => x.sha === sha);
+    const subject = known ? known.subject : (await c.mirror.git(['log', '-1', '--format=%s', sha])).stdout.trim();
+    const url = 'https://github.com/' + c.owner + '/' + c.repo + '/pull/' + c.number + '/commits/' + sha;
+    return { sha7: short(sha), url, subject: subject.replace(/[*_`[\]]/g, '\\$&') };
+}
 
 let ctx, gh, reposView, prView, comments;
 let current = null;                 // the PR being reviewed (see openPr)
@@ -638,7 +648,9 @@ class Comments {
         const line = t.range.start.line + 1;
         const doc = await vscode.workspace.openTextDocument(t.uri);
         const quoted = doc.lineAt(line - 1).text;
-        const body = '> **Commit message** of `' + short(q.sha) + '`, line ' + line + ':\n> ' + (quoted || ' ') + '\n\n' + reply.text;
+        const h = await commitHeader(q.sha);
+        const body = '> 💬 **Commit message** of commit [`' + h.sha7 + '`](' + h.url + ') · ' + h.subject + ', line ' + line + ':\n> ' +
+            (quoted || ' ') + '\n\n' + reply.text;
         try {
             const posted = await gh.conversationComment(c.owner, c.repo, c.number, body);
             t.label = SRC_GITHUB + ' · general comment on the commit message';
@@ -680,9 +692,15 @@ class Comments {
         if (!t.rootId && !q.cs) { vscode.window.showWarningMessage('A comparison between revisions is read only: open a revision or a commit to comment.'); return; }
         if (!(await token(true))) { vscode.window.showErrorMessage('Sign in to GitHub (or set a token) to post comments.'); return; }
         try {
+            // A new comment made while viewing one commit says which commit it is about.
+            let body = reply.text;
+            if (!t.rootId && c.view.kind === 'commit' && q.cs === c.view.right) {
+                const h = await commitHeader(q.cs);
+                body = '💬 **Commented on commit [`' + h.sha7 + '`](' + h.url + '): ' + h.subject + '**\n\n' + reply.text;
+            }
             const posted = t.rootId
                 ? await gh.reply(c.owner, c.repo, c.number, t.rootId, reply.text)
-                : await gh.comment(c.owner, c.repo, c.number, { body: reply.text, sha: q.cs,
+                : await gh.comment(c.owner, c.repo, c.number, { body: body, sha: q.cs,
                     path: decodeURIComponent(t.uri.path.slice(1)), line: t.range.start.line + 1, side: q.side });
             if (!t.rootId) { t.rootId = posted.id; t.label = SRC_GITHUB; t.canReply = true; this.threads.push(t); }
             t.comments = [...t.comments, this.toComment(posted)];
