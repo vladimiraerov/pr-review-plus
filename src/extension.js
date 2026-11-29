@@ -48,9 +48,11 @@ function mirrorFor(owner, repo) {
 
 function short(sha) { return sha.slice(0, 7); }
 
-function fileUri(o, r, n, sha, file, side, latest) {
+// cs: the commit new comments on this document attach to on GitHub
+// (null: read only, e.g. a comparison between two revisions).
+function fileUri(o, r, n, sha, file, side, cs) {
     return vscode.Uri.from({ scheme: SCHEME, path: '/' + file,
-        query: JSON.stringify({ o, r, n, sha, side, latest: !!latest }) });
+        query: JSON.stringify({ o, r, n, sha, side, cs: cs || null }) });
 }
 
 function readQuery(uri) {
@@ -260,7 +262,7 @@ class PrTree {
             out.push(graph);
             const cm = new vscode.TreeItem('Comments (' + comments.count() + ')', vscode.TreeItemCollapsibleState.Collapsed);
             cm.kind = 'comments';
-            cm.description = SRC_GITHUB + (c.view.latest ? '' : ' · choose the latest revision to comment');
+            cm.description = SRC_GITHUB + (c.view.kind === 'range' ? ' · read only in a comparison' : '');
             cm.tooltip = 'Review comments on GitHub. New comments and replies are posted to GitHub.';
             out.push(cm);
             return out;
@@ -361,8 +363,9 @@ async function pickRevision() {
 
 async function openFile(f) {
     const c = current, v = c.view;
-    const left = fileUri(c.owner, c.repo, c.number, v.left, f.oldPath || f.path, 'LEFT', v.latest);
-    const right = fileUri(c.owner, c.repo, c.number, v.right, f.path, 'RIGHT', v.latest);
+    const cs = v.kind === 'range' ? null : v.right;
+    const left = fileUri(c.owner, c.repo, c.number, v.left, f.oldPath || f.path, 'LEFT', cs);
+    const right = fileUri(c.owner, c.repo, c.number, v.right, f.path, 'RIGHT', cs);
     const title = path.basename(f.path) + ' (' + viewLabel(v) + ') · ' + SRC_LOCAL;
     await vscode.commands.executeCommand('vscode.diff', left, right, title, { preview: true });
 }
@@ -450,7 +453,11 @@ class Comments {
         this.ctl = vscode.comments.createCommentController('prReview.comments', 'PR Review (GitHub)');
         this.ctl.commentingRangeProvider = {
             provideCommentingRanges: (doc) => {
-                if (doc.uri.scheme !== SCHEME || !readQuery(doc.uri).latest) return [];
+                if (doc.uri.scheme !== SCHEME) return [];
+                const q = readQuery(doc.uri);
+                if (!q.cs) return [];
+                // In a single commit's diff the left side is the commit's parent, not part of the PR diff.
+                if (q.side === 'LEFT' && current && current.view.kind === 'commit' && current.view.right === q.cs) return [];
                 return [new vscode.Range(0, 0, Math.max(0, doc.lineCount - 1), 0)];
             },
         };
@@ -483,14 +490,14 @@ class Comments {
             const side = first.side || 'RIGHT';
             let uri, line, outdated = first.line == null;
             if (!outdated) {
-                uri = fileUri(c.owner, c.repo, c.number, side === 'LEFT' ? mb : c.pr.head.sha, first.path, side, true);
+                uri = fileUri(c.owner, c.repo, c.number, side === 'LEFT' ? mb : c.pr.head.sha, first.path, side, c.pr.head.sha);
                 line = first.line;
             } else {
                 // Outdated: shown, like Gerrit, on the revision it was written on.
                 const sha = first.original_commit_id;
                 if (!(await c.mirror.has(sha))) await c.mirror.ensure(c.number, [sha]).catch(() => {});
                 const leftSha = side === 'LEFT' ? await c.mirror.mergeBase(sha, c.base).catch(() => sha) : sha;
-                uri = fileUri(c.owner, c.repo, c.number, leftSha, first.path, side, false);
+                uri = fileUri(c.owner, c.repo, c.number, leftSha, first.path, side, sha);
                 line = first.original_line || 1;
             }
             const t = this.ctl.createCommentThread(uri, new vscode.Range(line - 1, 0, line - 1, 0), list.map((x) => this.toComment(x)));
@@ -524,8 +531,8 @@ class Comments {
         const c = current, q = readQuery(t.uri), file = decodeURIComponent(t.uri.path.slice(1));
         const rightSha = q.side === 'LEFT' ? (t.outdated ? t.commitSha : c.pr.head.sha) : q.sha;
         const leftSha = q.side === 'LEFT' ? q.sha : await c.mirror.mergeBase(rightSha, c.base);
-        const left = fileUri(c.owner, c.repo, c.number, leftSha, file, 'LEFT', q.latest);
-        const right = fileUri(c.owner, c.repo, c.number, rightSha, file, 'RIGHT', q.latest);
+        const left = fileUri(c.owner, c.repo, c.number, leftSha, file, 'LEFT', q.cs);
+        const right = fileUri(c.owner, c.repo, c.number, rightSha, file, 'RIGHT', q.cs);
         await vscode.commands.executeCommand('vscode.diff', left, right,
             path.basename(file) + (t.outdated ? ' (outdated comment, ' + short(t.commitSha) + ')' : ' (latest)') + ' · ' + SRC_LOCAL,
             { selection: t.range });
@@ -540,12 +547,12 @@ class Comments {
         const c = current, t = reply.thread;
         if (!c) return;
         const q = readQuery(t.uri);
-        if (!t.rootId && !q.latest) { vscode.window.showWarningMessage('New comments go on the latest revision: choose it in the PR view first.'); return; }
+        if (!t.rootId && !q.cs) { vscode.window.showWarningMessage('A comparison between revisions is read only: open a revision or a commit to comment.'); return; }
         if (!(await token(true))) { vscode.window.showErrorMessage('Sign in to GitHub (or set a token) to post comments.'); return; }
         try {
             const posted = t.rootId
                 ? await gh.reply(c.owner, c.repo, c.number, t.rootId, reply.text)
-                : await gh.comment(c.owner, c.repo, c.number, { body: reply.text, sha: c.pr.head.sha,
+                : await gh.comment(c.owner, c.repo, c.number, { body: reply.text, sha: q.cs,
                     path: decodeURIComponent(t.uri.path.slice(1)), line: t.range.start.line + 1, side: q.side });
             if (!t.rootId) { t.rootId = posted.id; t.label = SRC_GITHUB; t.canReply = true; this.threads.push(t); }
             t.comments = [...t.comments, this.toComment(posted)];
@@ -554,7 +561,7 @@ class Comments {
             vscode.window.setStatusBarMessage('Comment posted to GitHub', 4000);
         } catch (e) {
             errorBox(new Error('could not post to GitHub: ' + e.message +
-                (e.status === 422 ? ' (GitHub only accepts comments on lines that are part of the PR diff)' : '')));
+                (e.status === 422 ? ' (GitHub only accepts comments on lines that are part of the PR diff as of that commit)' : '')));
         }
     }
 }

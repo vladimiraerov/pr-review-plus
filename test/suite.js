@@ -48,6 +48,18 @@ exports.run = async function () {
         step('single commit', { commits: st.commits.map((x) => x.sha.slice(0, 7) + ' ' + x.subject.slice(0, 40)),
             filesLabel: roots2.find((i) => i.kind === 'files').label + ' | ' + roots2.find((i) => i.kind === 'files').description,
             files: api.state().current.files.map((f) => f.path + ' +' + f.add + ' -' + f.del) });
+        // Commenting in a single commit: right side yes, left side no; posts with the commit's sha.
+        const ranges = async (uri) => (await comments.ctl.commentingRangeProvider.provideCommentingRanges(await vscode.workspace.openTextDocument(uri))).length;
+        const cf = api.state().current.files[0];
+        await vscode.commands.executeCommand('prReview.openFile', cf);
+        await new Promise((r) => setTimeout(r, 1200));
+        const tabC = vscode.window.tabGroups.activeTabGroup.activeTab.input;
+        const thread = comments.ctl.createCommentThread(tabC.modified, new vscode.Range(0, 0, 0, 0), []);
+        await vscode.commands.executeCommand('prReview.createComment', { thread, text: 'dry-run comment' });
+        const sent = require(require('path').join(__dirname, '..', 'src', 'github.js')).GitHub.dryRun || [];
+        step('comment in commit', { rightRanges: await ranges(tabC.modified), leftRanges: await ranges(tabC.original),
+            sent: sent.map((x) => x.method + ' ' + x.path + ' ' + JSON.stringify({ ...x.body, commit_id: x.body.commit_id && x.body.commit_id.slice(0, 7) })),
+            commitShown: one.sha.slice(0, 7) });
         await vscode.commands.executeCommand('prReview.wholePr');
         step('back to whole PR', { files: api.state().current.files.length, view: api.state().current.view.kind });
         await vscode.commands.executeCommand('prReview.showGraph');

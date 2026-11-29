@@ -13,6 +13,11 @@ class GitHub {
     }
 
     async request(method, path, body) {
+        // Tests: record writes instead of sending them.
+        if (process.env.PR_REVIEW_DRYRUN && method !== 'GET') {
+            (GitHub.dryRun = GitHub.dryRun || []).push({ method, path, body });
+            return { id: Date.now(), body: body.body, user: { login: 'dry-run' }, created_at: new Date().toISOString() };
+        }
         const owner = (path.match(/^\/repos\/([^/]+)\//) || [])[1];
         const token = await this.token();
         const headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'pr-review-plus' };
@@ -96,3 +101,4 @@ function parsePrUrl(text) {
 }
 
 module.exports = { GitHub, revisionsFromTimeline, parsePrUrl };
+

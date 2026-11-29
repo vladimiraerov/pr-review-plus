@@ -8,7 +8,7 @@ Gerrit-style GitHub pull request review in **Kiro** and **VS Code**. Everything 
 - **Single commits:** pick a commit from the Commits list to see only its own changes.
 - **Commit graph:** the PR's branch next to its base branch.
 - **Files with Viewed checkboxes:** each file opens in the editor's own side-by-side diff. Viewed is kept locally and resets when a later revision changes the file.
-- **Comments, posted to GitHub:** see review comments on their lines, reply, or add new ones on the latest revision. Outdated comments show on the revision they were written on.
+- **Comments, posted to GitHub:** see review comments on their lines, reply, or add new ones on any revision or single commit (not in a comparison between revisions). Outdated comments show on the revision they were written on.
 - **Clear sources:** every view says whether its data comes from **GitHub** or from the **local mirror**.
 
 ## Use
