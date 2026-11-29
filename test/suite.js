@@ -39,6 +39,15 @@ exports.run = async function () {
         if (current.revs.length > 1) {
             await vscode.commands.executeCommand('prReview.openPr', owner, repo, +n);   // reload is fine
         }
+        const st = api.state().current;
+        const one = st.commits[0];
+        await vscode.commands.executeCommand('prReview.viewCommit', one.sha);
+        const roots2 = await prView.getChildren();
+        step('single commit', { commits: st.commits.map((x) => x.sha.slice(0, 7) + ' ' + x.subject.slice(0, 40)),
+            filesLabel: roots2.find((i) => i.kind === 'files').label + ' | ' + roots2.find((i) => i.kind === 'files').description,
+            files: api.state().current.files.map((f) => f.path + ' +' + f.add + ' -' + f.del) });
+        await vscode.commands.executeCommand('prReview.wholePr');
+        step('back to whole PR', { files: api.state().current.files.length, view: api.state().current.view.kind });
         await vscode.commands.executeCommand('prReview.showGraph');
         await new Promise((r) => setTimeout(r, 1000));
         step('graph', { tab: vscode.window.tabGroups.activeTabGroup.activeTab.label });

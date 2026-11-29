@@ -130,6 +130,16 @@ class Mirror {
         return (await this.git([...args, check(SHA, sha, 'sha')])).stdout;
     }
 
+    // Commits in base..head, oldest first: [{sha, parents, author, date, subject}].
+    async commitsBetween(base, head) {
+        const out = (await this.git(['log', '--reverse', '--topo-order', '--format=%H%x00%P%x00%an%x00%ct%x00%s',
+            check(SHA, base, 'sha') + '..' + check(SHA, head, 'sha')])).stdout;
+        return out.split('\n').filter(Boolean).map((l) => {
+            const [sha, parents, author, ct, subject] = l.split('\0');
+            return { sha, parents: parents ? parents.split(' ') : [], author, date: +ct * 1000, subject };
+        });
+    }
+
     async parents(sha) {
         return (await this.git(['rev-list', '--parents', '-n', '1', check(SHA, sha, 'sha')])).stdout.trim().split(/\s+/).slice(1);
     }

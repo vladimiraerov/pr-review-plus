@@ -5,6 +5,7 @@ Gerrit-style GitHub pull request review in **Kiro** and **VS Code**. Everything 
 ## Features
 - **Revisions like patch sets:** view the PR as of any revision, what changed between two revisions, or the same while ignoring rebases (`git range-diff`).
 - **Conflict resolution:** how the conflicts of each merge commit were resolved (`git show --remerge-diff`).
+- **Single commits:** pick a commit from the Commits list to see only its own changes.
 - **Commit graph:** the PR's branch next to its base branch.
 - **Files with Viewed checkboxes:** each file opens in the editor's own side-by-side diff. Viewed is kept locally and resets when a later revision changes the file.
 - **Comments, posted to GitHub:** see review comments on their lines, reply, or add new ones on the latest revision. Outdated comments show on the revision they were written on.

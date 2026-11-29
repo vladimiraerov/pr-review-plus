@@ -145,8 +145,11 @@ class ReposTree {
 // current = {owner, repo, number, pr, revs, base (current base tip), mirror,
 //            view: {kind: 'one'|'range', from, to, left, right, label}, files, merges, threads}
 
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';   // git's empty tree, the "parent" of a root commit
+
 function viewLabel(v) {
     const n = current.revs.length;
+    if (v.kind === 'commit') return 'Commit ' + short(v.right);
     return v.kind === 'one' ? 'Revision ' + (v.to + 1) + ' of ' + n : 'Revision ' + (v.from + 1) + ' → ' + (v.to + 1);
 }
 
@@ -157,7 +160,24 @@ async function setView(kind, from, to) {
     else { left = revs[from].sha; right = revs[to].sha; }
     c.view = { kind, from, to, left, right, latest: kind === 'one' && to === revs.length - 1 };
     c.files = await c.mirror.changedFiles(left, right);
+    // The commits of the revision on the right, for the Commits list.
+    c.commitsOf = to;
+    c.commits = await c.mirror.commitsBetween(await c.mirror.mergeBase(revs[to].sha, c.base), revs[to].sha);
     prView.refresh();
+}
+
+// One commit on its own: its changes against its first parent.
+async function viewCommit(sha) {
+    const c = current;
+    if (!c) return;
+    try {
+        const parents = await c.mirror.parents(sha);
+        const left = parents[0] || EMPTY_TREE;
+        const keep = { from: c.view.from, to: c.view.to };
+        c.view = { kind: 'commit', from: keep.from, to: keep.to, left, right: sha, latest: false, merge: parents.length > 1 };
+        c.files = await c.mirror.changedFiles(left, sha);
+        prView.refresh();
+    } catch (e) { errorBox(e); }
 }
 
 async function openPr(owner, repo, number) {
@@ -220,7 +240,16 @@ class PrTree {
             graph.iconPath = new vscode.ThemeIcon('git-merge');
             graph.command = { command: 'prReview.showGraph', title: 'Commit graph' };
 
-            const out = [head, rev, files];
+            const commitsItem = new vscode.TreeItem('Commits (' + (c.commits || []).length + ')', vscode.TreeItemCollapsibleState.Collapsed);
+            commitsItem.kind = 'commits';
+            commitsItem.description = 'of revision ' + (c.commitsOf + 1) + ' · ' + SRC_LOCAL;
+            commitsItem.tooltip = 'Click a commit to see only its own changes';
+
+            if (c.view.kind === 'commit') {
+                files.label = 'Files of ' + short(c.view.right) + ' (' + c.files.length + ')';
+                files.description = (c.view.merge ? 'merge, vs first parent ' : 'vs parent ') + short(c.view.left) + ' · ' + SRC_LOCAL;
+            }
+            const out = [head, rev, commitsItem, files];
             if (c.merges.length) {
                 const merges = new vscode.TreeItem('Conflict resolution (' + c.merges.length + ')', vscode.TreeItemCollapsibleState.Collapsed);
                 merges.kind = 'merges';
@@ -248,6 +277,21 @@ class PrTree {
                 it.command = { command: 'prReview.openFile', title: 'Open diff', arguments: [f] };
                 return it;
             }));
+        }
+        if (el.kind === 'commits') {
+            const whole = new vscode.TreeItem('Whole PR (revision ' + (c.commitsOf + 1) + ')');
+            whole.iconPath = new vscode.ThemeIcon(c.view.kind === 'commit' ? 'circle-outline' : 'pass-filled');
+            whole.description = c.view.kind === 'commit' ? '' : 'showing';
+            whole.command = { command: 'prReview.wholePr', title: 'Whole PR' };
+            return [whole, ...c.commits.map((cm) => {
+                const it = new vscode.TreeItem(cm.subject);
+                const on = c.view.kind === 'commit' && c.view.right === cm.sha;
+                it.description = short(cm.sha) + ' · ' + cm.author + (cm.parents.length > 1 ? ' · merge' : '') + (on ? ' · showing' : '');
+                it.tooltip = cm.sha + '\n' + cm.subject + '\nSource: ' + SRC_LOCAL;
+                it.iconPath = new vscode.ThemeIcon(on ? 'pass-filled' : (cm.parents.length > 1 ? 'git-merge' : 'git-commit'));
+                it.command = { command: 'prReview.viewCommit', title: 'Show this commit', arguments: [cm.sha] };
+                return it;
+            })];
         }
         if (el.kind === 'merges') {
             return c.merges.map((m) => {
@@ -584,6 +628,9 @@ function activate(context) {
     reg('prReview.showGraph', showGraph);
     reg('prReview.createComment', (reply) => comments.submit(reply));
     reg('prReview.openThread', (t) => comments.open(t));
+    reg('prReview.viewCommit', viewCommit);
+    reg('prReview.wholePr', () => current && setView(current.view.kind === 'commit' ? 'one' : current.view.kind,
+        current.view.kind === 'commit' ? current.view.to : current.view.from, current.view.to).catch(errorBox));
     reg('prReview.prComment', prComment);
     reg('prReview.openOnGitHub', () => current && vscode.env.openExternal(vscode.Uri.parse(current.pr.html_url)));
     reg('prReview.setToken', async () => {
