@@ -2,7 +2,7 @@
   "name": "pr-review-plus",
   "displayName": "PR Review Plus",
   "description": "Gerrit-style GitHub pull request review in Kiro and VS Code: revisions, conflict resolution, commit graph, viewed files and GitHub comments, on a local mirror.",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "publisher": "vladimiraerov",
   "license": "MIT",
   "repository": {
@@ -300,6 +300,23 @@
           "type": "boolean",
           "default": true,
           "description": "Use the GitHub CLI's login (gh auth token) when no token is set and the editor is not signed in to GitHub."
+        },
+        "prReview.rephraseWith": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "editorModel",
+            "kiroCli",
+            "chat"
+          ],
+          "default": "auto",
+          "enumDescriptions": [
+            "The editor's language model if it offers one, else kiro-cli, else the chat",
+            "Only the editor's language model",
+            "Only kiro-cli (non-interactive, no tools)",
+            "Copy the prompt and open the Kiro / VS Code chat"
+          ],
+          "description": "How Rephrase with AI gets its suggestion. The prompt includes the PR, its files and the code around the commented line."
         }
       }
     }

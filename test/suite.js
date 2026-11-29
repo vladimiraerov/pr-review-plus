@@ -83,9 +83,13 @@ exports.run = async function () {
         const html = p ? p.webview.html : '';
         step('preview', { title: p && p.title, header: /Commented on commit/.test(html), renderedCode: /<code>strings\.Cut<\/code>/.test(html), renderedList: /<li>shorter<\/li>/.test(html) });
         await vscode.env.clipboard.writeText('');
-        await vscode.commands.executeCommand('prReview.rephraseComment', { thread: draftThread, text: 'this is bad, fix it' });
-        await new Promise((r) => setTimeout(r, 1500));
-        step('rephrase', { models: vscode.lm ? (await vscode.lm.selectChatModels({})).length : 0, clipboard: (await vscode.env.clipboard.readText()).slice(0, 60) });
+        await vscode.commands.executeCommand('prReview.rephraseComment', { thread: draftThread, text: 'why switch here?? if/else was fine, dont change stuff not related' });
+        const p2 = require(require('path').join(__dirname, '..', 'src', 'composer.js'))._panel();
+        const html2 = p2 ? p2.webview.html : '';
+        const md = (html2.match(/<div class="md">([\s\S]*?)<\/div>\s*<div class="bar">/) || [])[1] || '';
+        step('rephrase', { models: vscode.lm ? (await vscode.lm.selectChatModels({})).length : 0, panel: p2 && p2.title,
+            note: (html2.match(/<div class="note">([^<]*)/) || [])[1], suggestion: md.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim().slice(0, 400),
+            clipboard: (await vscode.env.clipboard.readText()).slice(0, 40) });
         await vscode.commands.executeCommand('prReview.wholePr');
         step('back to whole PR', { files: api.state().current.files.length, view: api.state().current.view.kind });
         await vscode.commands.executeCommand('prReview.showGraph');

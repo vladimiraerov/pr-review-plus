@@ -768,6 +768,34 @@ async function prComment() {
     } catch (e) { errorBox(e); }
 }
 
+// What a rephrase needs to know: the PR, what it changes, what is being viewed,
+// and the code around the commented line (from the local mirror).
+async function rephraseContext(t) {
+    const c = current, q = readQuery(t.uri), file = decodeURIComponent(t.uri.path.slice(1));
+    const v = c.view, lines = [];
+    lines.push('Pull request: ' + c.pr.html_url + ' (' + c.owner + '/' + c.repo + ' #' + c.number + '): ' + c.pr.title);
+    lines.push('From ' + c.pr.head.label + ' into ' + c.pr.base.ref + ', by ' + c.pr.user.login);
+    if (c.pr.body) lines.push('Description:\n' + c.pr.body.slice(0, 1500));
+    lines.push('Files changed (' + c.files.length + '): ' + c.files.slice(0, 60).map((f) => f.path).join(', '));
+    lines.push('Being reviewed: ' + (v.kind === 'commit'
+        ? 'a single commit ' + short(v.right) + ' (' + ((c.commits || []).find((x) => x.sha === v.right) || {}).subject + ')'
+        : viewLabel(v)));
+    const line = t.range.start.line + 1;
+    if (file === COMMIT_MSG) {
+        lines.push('The comment is on line ' + line + ' of the commit message of ' + short(q.sha) + ':');
+        lines.push('```\n' + await c.mirror.commitMessage(q.sha) + '\n```');
+    } else {
+        lines.push('The comment is on ' + file + ' line ' + line + ' (' + (q.side === 'LEFT' ? 'old' : 'new') + ' side, commit ' + short(q.sha) + ').');
+        const content = (await c.mirror.show(q.sha, file)).split('\n');
+        const from = Math.max(1, line - 15), to = Math.min(content.length, line + 15);
+        const snippet = [];
+        for (let i = from; i <= to; i++) snippet.push((i === line ? '>' : ' ') + String(i).padStart(5) + '  ' + content[i - 1]);
+        lines.push('Code around that line (> marks it):\n```\n' + snippet.join('\n') + '\n```');
+    }
+    lines.push('The full code is in the local mirror ' + c.mirror.dir + ' (a bare git repo; commit ' + q.sha + ').');
+    return lines.join('\n');
+}
+
 // --------------------------------------------------------------- activate
 
 function activate(context) {
@@ -841,6 +869,7 @@ function activate(context) {
         post: (t, text) => { comments.dropDraft(t); return comments.submit({ thread: t, text }); },
         useText: (t, text) => comments.setDraft(t, text),
         where: () => current ? current.owner + '/' + current.repo + ' #' + current.number : '',
+        context: (t) => rephraseContext(t),
     });
     // From the comment box: keep the text as a draft, then preview / rephrase it.
     const fromBox = (fn) => async (reply) => {

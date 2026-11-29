@@ -46,7 +46,7 @@ Review comments show on their lines, and you can reply or start new threads on a
 A comment started while viewing a single commit begins with a link to that commit and its title, so readers on GitHub know which commit it is about.
 Next to **Comment on GitHub** there are two more buttons, like GitHub's Write / Preview:
 - **Preview** shows exactly what will be posted, header included, as GitHub renders it.
-- **Rephrase with AI** suggests clearer wording, using the editor's language model. When the editor offers none to extensions, it copies a rephrase prompt and opens a new Kiro chat to paste it into.
+- **Rephrase with AI** suggests clearer wording. The request includes the PR (link, title, description and changed files), what you're viewing, and the code around the commented line. It uses the editor's language model, or else `kiro-cli` (non-interactive, with no tools), or else it opens the chat with the prompt ready to paste. Setting: `prReview.rephraseWith`.
 
 Your text stays as an editable draft in the thread until you post it.
 

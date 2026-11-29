@@ -9,26 +9,51 @@
 const vscode = require('vscode');
 const crypto = require('crypto');
 
-const REPHRASE_PROMPT = 'Rephrase this code review comment so it is clear, concise, specific and respectful. ' +
-    'Keep its meaning, code identifiers and Markdown; do not add new claims or questions. ' +
-    'Reply with only the rephrased comment, no preamble.\n\nComment:\n';
+const { execFile } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
-async function rephraseWithModel(text) {
+// context: what the comment is about (the PR, the files, the code around the line).
+function rephrasePrompt(text, context) {
+    return 'You help a reviewer word a review comment on a GitHub pull request. Using the context below, rephrase the ' +
+        'reviewer\'s comment so it is clear, specific, concise and respectful, and refers to the code precisely. Keep the ' +
+        'reviewer\'s intent, code identifiers and Markdown. Do not invent facts or add new requests. Call it a pull request. ' +
+        'Reply with only the rephrased comment, no preamble.\n\n' + (context ? '# Context\n' + context + '\n\n' : '') +
+        '# Reviewer\'s comment\n' + text;
+}
+
+async function rephraseWithEditorModel(prompt) {
     if (!vscode.lm) return null;
     const models = await vscode.lm.selectChatModels({});
     if (!models.length) return null;
     const model = models[0];
     const cts = new vscode.CancellationTokenSource();
-    const res = await model.sendRequest([vscode.LanguageModelChatMessage.User(REPHRASE_PROMPT + text)],
+    const res = await model.sendRequest([vscode.LanguageModelChatMessage.User(prompt)],
         { justification: 'Rephrase your review comment' }, cts.token);
     let out = '';
     for await (const part of res.text) out += part;
-    return { text: out.trim(), model: model.name || model.family || model.id };
+    return { text: out.trim(), by: model.name || model.family || model.id };
 }
 
-// No model available: hand the prompt to Kiro's chat (or VS Code's) instead.
-async function rephraseInChat(text) {
-    const prompt = REPHRASE_PROMPT + text;
+function findKiroCli() {
+    const candidates = [path.join(os.homedir(), '.local/bin/kiro-cli'), '/opt/homebrew/bin/kiro-cli', '/usr/local/bin/kiro-cli'];
+    return candidates.find((p) => fs.existsSync(p)) || 'kiro-cli';
+}
+
+// kiro-cli, non-interactive and with no tools: it only reads the prompt and answers.
+function rephraseWithKiroCli(prompt) {
+    return new Promise((resolve) => {
+        execFile(findKiroCli(), ['chat', '--no-interactive', '--trust-tools=', prompt],
+            { cwd: os.tmpdir(), timeout: 180 * 1000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+                const text = String(stdout || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').trim();
+                resolve(err || !text ? null : { text, by: 'kiro-cli' });
+            });
+    });
+}
+
+// Neither: hand the prompt to Kiro's chat (or VS Code's) instead.
+async function rephraseInChat(prompt) {
     await vscode.env.clipboard.writeText(prompt);
     const commands = await vscode.commands.getCommands(true);
     if (commands.includes('kiroAgent.startNewChatSession')) {
@@ -91,14 +116,14 @@ function show({ title, note, html, buttons, actions }) {
 
 // deps: {render(text) -> html, bodyFor(thread, text) -> text to post, post(thread, text), where: label}
 function createComposer(deps) {
-    async function preview(reply, rendered) {
+    async function preview(reply, rendered, by) {
         const text = rendered || reply.text;
         if (!text || !text.trim()) { vscode.window.showInformationMessage('Write a comment first, then press Preview.'); return; }
         const body = await deps.bodyFor(reply.thread, text);
         const html = await deps.render(body);
         show({
             title: rendered ? 'Suggested wording' : 'Preview',
-            note: (rendered ? 'Rephrased by AI. ' : '') + 'Exactly what will be posted to GitHub, as GitHub renders it · ' + deps.where() +
+            note: (rendered ? 'Rephrased by ' + (by || 'AI') + ', with the PR\'s context. ' : '') + 'Exactly what will be posted to GitHub, as GitHub renders it · ' + deps.where() +
                 ' · your text is kept as a draft in the comment thread',
             html,
             buttons: [
@@ -116,20 +141,29 @@ function createComposer(deps) {
         });
     }
 
+    // Order (setting prReview.rephraseWith): the editor's language model, kiro-cli, then the chat.
     async function rephrase(reply) {
         if (!reply.text || !reply.text.trim()) { vscode.window.showInformationMessage('Write a comment first, then press Rephrase.'); return; }
+        const how = vscode.workspace.getConfiguration('prReview').get('rephraseWith', 'auto');
+        const context = await deps.context(reply.thread).catch(() => '');
+        const prompt = rephrasePrompt(reply.text, context);
         try {
-            const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Rephrasing…' },
-                () => rephraseWithModel(reply.text));
-            if (!r) { await rephraseInChat(reply.text); return; }
-            await preview(reply, r.text);
+            const r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification,
+                title: 'Rephrasing with the PR\'s context…' }, async () => {
+                let got = null;
+                if (how === 'auto' || how === 'editorModel') got = await rephraseWithEditorModel(prompt);
+                if (!got && (how === 'auto' || how === 'kiroCli')) got = await rephraseWithKiroCli(prompt);
+                return got;
+            });
+            if (!r) { await rephraseInChat(prompt); return; }
+            await preview(reply, r.text, r.by);
         } catch (e) {
             vscode.window.showWarningMessage('Rephrase failed (' + (e.message || e) + '); using the chat instead.');
-            await rephraseInChat(reply.text);
+            await rephraseInChat(prompt);
         }
     }
 
     return { preview, rephrase };
 }
 
-module.exports = { createComposer, REPHRASE_PROMPT, _panel: () => panel };   // _panel: tests
+module.exports = { createComposer, rephrasePrompt, _panel: () => panel };   // _panel: tests
