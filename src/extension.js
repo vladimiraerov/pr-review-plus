@@ -529,6 +529,10 @@ class Comments {
         await vscode.commands.executeCommand('vscode.diff', left, right,
             path.basename(file) + (t.outdated ? ' (outdated comment, ' + short(t.commitSha) + ')' : ' (latest)') + ' · ' + SRC_LOCAL,
             { selection: t.range });
+        // Show the thread open, not just its marker in the gutter.
+        t.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+        const editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === t.uri.toString());
+        if (editor) editor.revealRange(t.range, vscode.TextEditorRevealType.InCenter);
     }
 
     // From the comment widget: a new thread (no rootId yet) or a reply.

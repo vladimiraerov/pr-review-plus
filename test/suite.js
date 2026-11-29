@@ -33,7 +33,9 @@ exports.run = async function () {
         if (comments.threads.length) {
             await vscode.commands.executeCommand('prReview.openThread', comments.threads[0]);
             await new Promise((r) => setTimeout(r, 1200));
-            step('open thread', { tab: vscode.window.tabGroups.activeTabGroup.activeTab.label });
+            step('open thread', { tab: vscode.window.tabGroups.activeTabGroup.activeTab.label,
+                expanded: comments.threads[0].collapsibleState === vscode.CommentThreadCollapsibleState.Expanded,
+                editorShowsThreadFile: vscode.window.visibleTextEditors.some((e) => e.document.uri.toString() === comments.threads[0].uri.toString()) });
         }
         // A range between the first and last revision.
         if (current.revs.length > 1) {
