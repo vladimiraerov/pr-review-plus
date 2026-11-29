@@ -102,13 +102,36 @@ async function withProgress(title, fn) {
     return vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: false }, fn);
 }
 
+// Buttons that fix GitHub access, offered in errors and in the SAML warning.
+function accessActions(org, ssoUrl) {
+    const actions = [];
+    if (org) actions.push({ title: ssoUrl ? 'Authorize for ' + org + ' SSO' : 'Authorize ' + org + ' SSO',
+        run: () => vscode.env.openExternal(vscode.Uri.parse(ssoUrl || 'https://github.com/settings/tokens')) });
+    actions.push({ title: 'Refresh gh login', run: () => {
+        const t = vscode.window.createTerminal({ name: 'GitHub login' });
+        t.show();
+        t.sendText('gh auth refresh -h github.com');
+        ghCliToken = undefined;      // read the refreshed token next time
+    } });
+    actions.push({ title: 'Set token', run: () => vscode.commands.executeCommand('prReview.setToken') });
+    actions.push({ title: 'Sign in to GitHub', run: () => vscode.commands.executeCommand('prReview.signIn') });
+    return actions;
+}
+
+function offer(show, msg, actions) {
+    show(msg, ...actions.map((a) => a.title)).then((pick) => {
+        const a = actions.find((x) => x.title === pick);
+        if (!a) return;
+        gh.resetAuth();
+        a.run();
+    });
+}
+
 function errorBox(e) {
-    const msg = 'PR Review: ' + (e && e.message ? e.message : String(e));
-    if (e && (e.rateLimited || e.status === 401)) {
-        vscode.window.showErrorMessage(msg, 'Sign in to GitHub', 'Set token').then((pick) => {
-            if (pick === 'Sign in to GitHub') vscode.commands.executeCommand('prReview.signIn');
-            if (pick === 'Set token') vscode.commands.executeCommand('prReview.setToken');
-        });
+    let msg = 'PR Review: ' + (e && e.message ? e.message : String(e));
+    if (e && (e.rateLimited || e.status === 401 || e.samlOrg)) {
+        if (e.samlOrg) msg += '. ' + e.samlOrg + ' requires SAML SSO, which your token is not authorized for, so requests went anonymous.';
+        offer(vscode.window.showErrorMessage, msg, accessActions(e.samlOrg, e.ssoUrl));
         return;
     }
     vscode.window.showErrorMessage(msg);
@@ -618,6 +641,9 @@ async function prComment() {
 function activate(context) {
     ctx = context;
     gh = new GitHub(() => token(false));
+    gh.onSaml = (org, link) => offer(vscode.window.showWarningMessage,
+        'PR Review: ' + org + ' requires SAML single sign-on and your GitHub token is not authorized for it, ' +
+        'so its requests go anonymous (60/hour). Authorize the token to fix it.', accessActions(org, link));
     reposView = new ReposTree();
     prView = new PrTree();
     comments = new Comments();

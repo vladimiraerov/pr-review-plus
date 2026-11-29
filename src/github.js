@@ -11,7 +11,12 @@ class GitHub {
         this.token = token || (async () => null);
         this.anonymousOwners = new Set();
         this.etags = new Map();   // GET path -> {etag, data}: a 304 reply does not count against the rate limit
+        this.sso = new Map();     // owner -> GitHub's SSO authorization link, from its SAML refusal
+        this.onSaml = null;       // called once per owner when reads fall back to anonymous
     }
+
+    // After the user authorizes SSO or changes the token: use the token again everywhere.
+    resetAuth() { this.anonymousOwners.clear(); this.sso.clear(); }
 
     async request(method, path, body) {
         // Tests: record writes instead of sending them.
@@ -36,9 +41,15 @@ class GitHub {
             return data;
         }
         const text = await res.text();
-        if (res.status === 403 && useToken && method === 'GET' && owner && /SAML/i.test(text)) {
-            this.anonymousOwners.add(owner.toLowerCase());
-            return this.request(method, path, body);
+        if (res.status === 403 && useToken && owner && /SAML/i.test(text)) {
+            const link = (text.match(/https:\/\/github\.com\/orgs\/[^\s"']+\/sso\?authorization_request=[A-Za-z0-9_-]+/) || [])[0] || null;
+            const first = !this.anonymousOwners.has(owner.toLowerCase());
+            this.sso.set(owner.toLowerCase(), link);
+            if (method === 'GET') {
+                this.anonymousOwners.add(owner.toLowerCase());
+                if (first && this.onSaml) this.onSaml(owner, link);
+                return this.request(method, path, body);
+            }
         }
         let msg = text;
         try { const j = JSON.parse(text); msg = j.message + (j.errors ? ': ' + JSON.stringify(j.errors) : ''); } catch (e) { /* not JSON */ }
@@ -52,6 +63,7 @@ class GitHub {
         err.status = res.status;
         err.rateLimited = rateLimited;
         err.anonymous = !useToken;
+        if (owner && this.sso.has(owner.toLowerCase())) { err.samlOrg = owner; err.ssoUrl = this.sso.get(owner.toLowerCase()); }
         throw err;
     }
 
