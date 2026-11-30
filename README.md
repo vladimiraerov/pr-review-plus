@@ -87,11 +87,56 @@ Without any of them, GitHub allows 60 requests an hour. Posting comments needs `
 If an org with SAML single sign-on rejects the token, the error shows the command that fixes it: `gh auth refresh -h github.com`.
 
 ## Install
-Build a `.vsix` with `npx @vscode/vsce package`, then:
+PR Review Plus is installed from a `.vsix` file that you build from this repository. It works in Kiro and in VS Code 1.90 or later.
+
+**Requirements**
+- Node.js and `npx` (any version; see the note for Node 18 or older).
+- `git` on your `PATH`. The extension uses it for the local mirror.
+- The `kiro` or `code` command-line tool.
+  - Kiro: `kiro` is usually in `/usr/local/bin`.
+  - VS Code: run **Shell Command: Install 'code' command in PATH** from the Command Palette.
+
+**1. Get the code and build the package**
 
 ```sh
-kiro --install-extension pr-review-plus-<version>.vsix   # Kiro
-code --install-extension pr-review-plus-<version>.vsix   # VS Code
+git clone https://github.com/vladimiraerov/pr-review-plus.git
+cd pr-review-plus
+npx --yes @vscode/vsce package --allow-missing-repository
+```
+
+This creates `pr-review-plus-<version>.vsix` in the repository root.
+On Node 18 or older the current `vsce` fails at startup. Run it with a temporary Node 22 instead, which leaves your installed Node unchanged:
+
+```sh
+npx --yes -p node@22 -p @vscode/vsce -c 'vsce package --allow-missing-repository'
+```
+
+**2. Install it**
+
+```sh
+kiro --install-extension pr-review-plus-<version>.vsix --force   # Kiro
+code --install-extension pr-review-plus-<version>.vsix --force   # VS Code
+```
+
+`--force` replaces an already installed version. You can also install from inside the editor: in the Extensions view, open the `…` menu and choose **Install from VSIX…**.
+
+**3. Check that it's installed**
+
+```sh
+kiro --list-extensions --show-versions | grep pr-review-plus   # use code for VS Code
+```
+
+The output should be `vladimiraerov.pr-review-plus@<version>`.
+
+**4. Load it**
+If the editor was open during the install, run **Developer: Reload Window** from the Command Palette, then open the **PR Review** view in the activity bar. For first use, see [Get started](#get-started).
+
+**Updating:** `git pull`, then repeat steps 1, 2 and 4.
+
+**Uninstalling:**
+
+```sh
+kiro --uninstall-extension vladimiraerov.pr-review-plus   # or: code --uninstall-extension ...
 ```
 
 ## Development
