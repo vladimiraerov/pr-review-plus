@@ -92,6 +92,9 @@ exports.run = async function () {
             clipboard: (await vscode.env.clipboard.readText()).slice(0, 40) });
         await vscode.commands.executeCommand('prReview.wholePr');
         step('back to whole PR', { files: api.state().current.files.length, view: api.state().current.view.kind });
+        let shim = 'ok';
+        try { await vscode.commands.executeCommand('kiroAgent.focusContinueInputWithoutClear'); } catch (e) { shim = 'error: ' + e.message; }
+        step('kiro chat shim', { registered: (await vscode.commands.getCommands(true)).includes('kiroAgent.focusContinueInputWithoutClear'), run: shim });
         await vscode.commands.executeCommand('prReview.showGraph');
         await new Promise((r) => setTimeout(r, 1000));
         step('graph', { tab: vscode.window.tabGroups.activeTabGroup.activeTab.label });

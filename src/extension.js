@@ -930,7 +930,24 @@ function activate(context) {
         vscode.window.showInformationMessage(t ? 'GitHub token saved' : 'GitHub token removed');
     });
     reg('prReview.signIn', async () => { if (await token(true)) vscode.window.showInformationMessage('Signed in to GitHub'); });
+    kiroChatShim(context);
     return { state };
+}
+
+// GitLens hands prompts to Kiro's chat with kiroAgent.focusContinueInputWithoutClear,
+// which this Kiro does not have (it is kiroAgent.focusChatInput here), so GitLens
+// reports "Couldn't reach Kiro Chat". Provide the missing command, only when Kiro
+// lacks it (setting prReview.kiroChatShim).
+function kiroChatShim(context) {
+    if (!vscode.workspace.getConfiguration('prReview').get('kiroChatShim', true)) return;
+    const kiro = vscode.extensions.getExtension('kiro.kiroAgent');
+    if (!kiro) return;
+    const declared = ((kiro.packageJSON.contributes || {}).commands || []).map((c) => c.command);
+    if (declared.includes('kiroAgent.focusContinueInputWithoutClear') || !declared.includes('kiroAgent.focusChatInput')) return;
+    try {
+        context.subscriptions.push(vscode.commands.registerCommand('kiroAgent.focusContinueInputWithoutClear',
+            (...args) => vscode.commands.executeCommand('kiroAgent.focusChatInput', ...args)));
+    } catch (e) { /* already provided */ }
 }
 
 function deactivate() {}

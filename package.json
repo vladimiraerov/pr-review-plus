@@ -2,7 +2,7 @@
   "name": "pr-review-plus",
   "displayName": "PR Review Plus",
   "description": "Gerrit-style GitHub pull request review in Kiro and VS Code: revisions, conflict resolution, commit graph, viewed files and GitHub comments, on a local mirror.",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "publisher": "vladimiraerov",
   "license": "MIT",
   "repository": {
@@ -377,6 +377,11 @@
             "Copy the prompt and open the Kiro / VS Code chat"
           ],
           "description": "How Rephrase with AI gets its suggestion. The prompt includes the PR, its files and the code around the commented line."
+        },
+        "prReview.kiroChatShim": {
+          "type": "boolean",
+          "default": true,
+          "description": "In Kiro, provide kiroAgent.focusContinueInputWithoutClear (forwarded to kiroAgent.focusChatInput) when Kiro lacks it, so other extensions such as GitLens can hand prompts to Kiro's chat."
         }
       }
     },
