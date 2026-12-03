@@ -149,6 +149,23 @@ class Mirror {
         return (await this.git(['rev-list', '--parents', '-n', '1', check(SHA, sha, 'sha')])).stdout.trim().split(/\s+/).slice(1);
     }
 
+    // A revision's own changes replayed onto another base, as a tree: git's
+    // in-memory three-way merge of (toBase, rev) over fromBase. Returns the tree
+    // and the paths that conflicted (their content has conflict markers).
+    async rebasedTree(rev, fromBase, toBase) {
+        const r = await this.git(['merge-tree', '--write-tree', '--merge-base', check(SHA, fromBase, 'sha'),
+            check(SHA, toBase, 'sha'), check(SHA, rev, 'sha')], { allowFail: true });
+        const lines = r.stdout.split('\n');
+        const tree = (lines[0] || '').trim();
+        if (!/^[0-9a-f]{40}$/.test(tree)) throw new Error('git merge-tree failed: ' + (r.stderr || r.stdout).trim().slice(0, 300));
+        const conflicts = new Set();
+        for (let i = 1; i < lines.length && lines[i]; i++) {
+            const m = lines[i].match(/^\d+ [0-9a-f]{40} [123]\t(.+)$/);
+            if (m) conflicts.add(m[1]);
+        }
+        return { tree, conflicts };
+    }
+
     // git range-diff of two revisions, each against its own merge base with base.
     async rangeDiff(from, to, base) {
         const b1 = await this.mergeBase(from, base), b2 = await this.mergeBase(to, base);

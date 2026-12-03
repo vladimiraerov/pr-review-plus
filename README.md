@@ -32,7 +32,8 @@ Each changed file opens in the editor's own side-by-side diff. Tick **Viewed** a
 ![Files and diff](media/screenshots/review.png)
 
 ### Revisions, like patch sets
-Every push of a PR is a revision. View the PR as of any revision, what changed from revision *i* to the latest, or the same while ignoring rebases (`git range-diff`).
+Every push of a PR is a revision. View the PR as of any revision, or what changed from revision *i* to the latest, side by side.
+**Ignoring rebases** shows only the author's own edits, also side by side: revision *i* is replayed onto the latest revision's base (`git merge-tree`), so changes a rebase brought in drop out. A file that conflicts on replay is marked. **Commit by commit** shows the same comparison as `git range-diff` text.
 
 ![Revision picker](media/screenshots/revisions.png)
 

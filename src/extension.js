@@ -213,15 +213,23 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';   // git's empty 
 function viewLabel(v) {
     const n = current.revs.length;
     if (v.kind === 'commit') return 'Commit ' + short(v.right);
+    if (v.kind === 'rebased') return 'Revision ' + (v.from + 1) + ' → ' + (v.to + 1) + ', ignoring rebases';
     return v.kind === 'one' ? 'Revision ' + (v.to + 1) + ' of ' + n : 'Revision ' + (v.from + 1) + ' → ' + (v.to + 1);
 }
 
 async function setView(kind, from, to) {
     const c = current, revs = c.revs;
-    let left, right;
+    let left, right, conflicts = new Set();
     if (kind === 'one') { right = revs[to].sha; left = await c.mirror.mergeBase(right, c.base); }
+    else if (kind === 'rebased') {
+        // Revision `from` replayed onto the base of `to`: what remains in the diff is the author's own edits.
+        right = revs[to].sha;
+        const fromBase = await c.mirror.mergeBase(revs[from].sha, c.base), toBase = await c.mirror.mergeBase(right, c.base);
+        const r = await c.mirror.rebasedTree(revs[from].sha, fromBase, toBase);
+        left = r.tree; conflicts = r.conflicts;
+    }
     else { left = revs[from].sha; right = revs[to].sha; }
-    c.view = { kind, from, to, left, right, latest: kind === 'one' && to === revs.length - 1 };
+    c.view = { kind, from, to, left, right, conflicts, latest: kind === 'one' && to === revs.length - 1 };
     c.files = await c.mirror.changedFiles(left, right);
     // The commits of the revision on the right, for the Commits list.
     c.commitsOf = to;
@@ -236,7 +244,7 @@ async function updateCommentPrompt() {
     const c = current;
     if (!c || !comments) return;
     let text = 'Comment on GitHub · ' + viewLabel(c.view);
-    if (c.view.kind === 'range') text = 'Read only in a comparison: open a revision or a commit to comment';
+    if (c.view.kind === 'range' || c.view.kind === 'rebased') text = 'Read only in a comparison: open a revision or a commit to comment';
     if (c.view.kind === 'commit') {
         const h = await commitHeader(c.view.right);
         text = 'Header: 💬 Commented on commit ' + h.sha7 + ': ' + h.subject.replace(/\\/g, '');
@@ -327,6 +335,10 @@ class PrTree {
             commitsItem.description = 'of revision ' + (c.commitsOf + 1) + ' · ' + SRC_LOCAL;
             commitsItem.tooltip = 'Click a commit to see only its own changes';
 
+            if (c.view.kind === 'rebased') {
+                files.description = 'revision ' + (c.view.from + 1) + ' replayed onto ' + short(c.view.right) + '\'s base · ' + SRC_LOCAL;
+                files.tooltip = 'Only the author\'s edits between the two revisions: the older one replayed onto the newer one\'s base, then diffed by git on the local mirror';
+            }
             if (c.view.kind === 'commit') {
                 files.label = 'Files of ' + short(c.view.right) + ' (' + c.files.length + ')';
                 files.description = (c.view.merge ? 'merge, vs first parent ' : 'vs parent ') + short(c.view.left) + ' · ' + SRC_LOCAL;
@@ -342,7 +354,7 @@ class PrTree {
             out.push(graph);
             const cm = new vscode.TreeItem('Comments (' + comments.count() + ')', vscode.TreeItemCollapsibleState.Collapsed);
             cm.kind = 'comments';
-            cm.description = SRC_GITHUB + (c.view.kind === 'range' ? ' · read only in a comparison' : '');
+            cm.description = SRC_GITHUB + (c.view.kind === 'range' || c.view.kind === 'rebased' ? ' · read only in a comparison' : '');
             cm.tooltip = 'Review comments on GitHub. New comments and replies are posted to GitHub.';
             out.push(cm);
             return out;
@@ -350,7 +362,7 @@ class PrTree {
         if (el.kind === 'files') {
             const msg = new vscode.TreeItem('Commit Message');
             msg.description = 'comments go to GitHub as general comments';
-            msg.tooltip = (c.view.kind === 'range' ? 'The two revisions\' commit messages' : 'Commit message of ' + short(c.view.right)) +
+            msg.tooltip = (c.view.kind === 'range' || c.view.kind === 'rebased' ? 'The two revisions\' commit messages' : 'Commit message of ' + short(c.view.right)) +
                 '\nText: ' + SRC_LOCAL + '\nComments: posted to ' + SRC_GITHUB + ' as general PR comments';
             msg.iconPath = new vscode.ThemeIcon('note');
             msg.command = { command: 'prReview.openCommitMessage', title: 'Commit message' };
@@ -358,6 +370,10 @@ class PrTree {
                 const it = new vscode.TreeItem(path.basename(f.path));
                 it.description = path.dirname(f.path) === '.' ? '' : path.dirname(f.path);
                 it.description += (f.add == null ? ' · binary' : '  +' + f.add + ' −' + f.del);
+                if (c.view.conflicts && c.view.conflicts.has(f.path)) {
+                    it.description += ' · conflict when rebasing';
+                    it.tooltip = (it.tooltip || '') + '\nReplaying the older revision onto the new base conflicted here: the left side shows conflict markers.';
+                }
                 it.tooltip = f.path + ' (' + f.status + ')\nDiff: ' + SRC_LOCAL + '\nViewed: kept locally';
                 it.resourceUri = vscode.Uri.file('/' + f.path);
                 it.file = f;
@@ -428,8 +444,10 @@ async function pickRevision() {
         for (let i = 0; i < n - 1; i++) {
             items.push({ label: 'Revision ' + (i + 1) + ' → ' + n, description: short(c.revs[i].sha) + ' → ' + short(c.revs[n - 1].sha),
                 detail: 'What changed between the two revisions. Diff: ' + SRC_LOCAL, kind: 'range', i });
-            items.push({ label: 'Revision ' + (i + 1) + ' → ' + n + ', ignoring rebases', description: 'git range-diff',
-                detail: 'Commits matched across the two revisions; a rebase alone shows as unchanged. ' + SRC_LOCAL, kind: 'rangediff', i });
+            items.push({ label: 'Revision ' + (i + 1) + ' → ' + n + ', ignoring rebases', description: 'side by side',
+                detail: 'Only the author\'s edits: revision ' + (i + 1) + ' replayed onto revision ' + n + '\'s base, then diffed. ' + SRC_LOCAL, kind: 'rebased', i });
+            items.push({ label: 'Revision ' + (i + 1) + ' → ' + n + ', commit by commit', description: 'git range-diff',
+                detail: 'Commits matched across the two revisions, as text. ' + SRC_LOCAL, kind: 'rangediff', i });
         }
     }
     const pick = await vscode.window.showQuickPick(items, { title: 'PR #' + c.number + ' · revisions from ' + SRC_GITHUB, matchOnDescription: true });
@@ -437,6 +455,7 @@ async function pickRevision() {
     try {
         if (pick.kind === 'one') await setView('one', pick.i, pick.i);
         else if (pick.kind === 'range') await setView('range', pick.i, n - 1);
+        else if (pick.kind === 'rebased') await setView('rebased', pick.i, n - 1);
         else {
             const text = await c.mirror.rangeDiff(c.revs[pick.i].sha, c.revs[n - 1].sha, c.base);
             await showText('range-diff ' + (pick.i + 1) + '-' + n + '.diff', sourceHeader([
@@ -449,7 +468,7 @@ async function pickRevision() {
 
 async function openFile(f) {
     const c = current, v = c.view;
-    const cs = v.kind === 'range' ? null : v.right;
+    const cs = v.kind === 'range' || v.kind === 'rebased' ? null : v.right;
     const left = fileUri(c.owner, c.repo, c.number, v.left, f.oldPath || f.path, 'LEFT', cs);
     const right = fileUri(c.owner, c.repo, c.number, v.right, f.path, 'RIGHT', cs);
     const title = path.basename(f.path) + ' (' + viewLabel(v) + ') · ' + SRC_LOCAL;
@@ -468,7 +487,7 @@ async function openCommitMessageAt(t) {
 async function openCommitMessage() {
     const c = current, v = c.view;
     const rightSha = v.right;
-    const leftSha = v.kind === 'range' ? v.left : 'none';
+    const leftSha = v.kind === 'range' ? v.left : v.kind === 'rebased' ? c.revs[v.from].sha : 'none';
     const left = fileUri(c.owner, c.repo, c.number, leftSha, COMMIT_MSG, 'LEFT', null);
     const right = fileUri(c.owner, c.repo, c.number, rightSha, COMMIT_MSG, 'RIGHT', rightSha);
     await vscode.commands.executeCommand('vscode.diff', left, right,
