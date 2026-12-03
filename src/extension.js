@@ -9,6 +9,7 @@
 
 const vscode = require('vscode');
 const fs = require('fs');
+const crypto = require('crypto');
 const path = require('path');
 const { Mirror, expandHome } = require('./mirror');
 const { GitHub, revisionsFromTimeline, parsePrUrl } = require('./github');
@@ -90,10 +91,15 @@ function short(sha) { return sha.slice(0, 7); }
 
 // cs: the commit new comments on this document attach to on GitHub
 // (null: read only, e.g. a comparison between two revisions).
-function fileUri(o, r, n, sha, file, side, cs) {
-    return vscode.Uri.from({ scheme: SCHEME, path: '/' + file,
-        query: JSON.stringify({ o, r, n, sha, side, cs: cs || null }) });
+// rd: set on the documents of a comparison between revisions,
+// {from, to, fromSha, toSha, rebased}; comments there become general PR comments.
+function fileUri(o, r, n, sha, file, side, cs, rd) {
+    const q = { o, r, n, sha, side, cs: cs || null };
+    if (rd) q.rd = rd;
+    return vscode.Uri.from({ scheme: SCHEME, path: '/' + file, query: JSON.stringify(q) });
 }
+
+const REV_MARK = /<!-- pr-review-plus:revdiff (\{.*?\}) -->/;
 
 function readQuery(uri) {
     try { return JSON.parse(uri.query); } catch (e) { return {}; }
@@ -244,7 +250,7 @@ async function updateCommentPrompt() {
     const c = current;
     if (!c || !comments) return;
     let text = 'Comment on GitHub · ' + viewLabel(c.view);
-    if (c.view.kind === 'range' || c.view.kind === 'rebased') text = 'Read only in a comparison: open a revision or a commit to comment';
+    if (c.view.kind === 'range' || c.view.kind === 'rebased') text = 'Posted as a general PR comment about this revision diff, with a link to it on GitHub';
     if (c.view.kind === 'commit') {
         const h = await commitHeader(c.view.right);
         text = 'Header: 💬 Commented on commit ' + h.sha7 + ': ' + h.subject.replace(/\\/g, '');
@@ -354,7 +360,7 @@ class PrTree {
             out.push(graph);
             const cm = new vscode.TreeItem('Comments (' + comments.count() + ')', vscode.TreeItemCollapsibleState.Collapsed);
             cm.kind = 'comments';
-            cm.description = SRC_GITHUB + (c.view.kind === 'range' || c.view.kind === 'rebased' ? ' · read only in a comparison' : '');
+            cm.description = SRC_GITHUB + (c.view.kind === 'range' || c.view.kind === 'rebased' ? ' · comments here become general PR comments' : '');
             cm.tooltip = 'Review comments on GitHub. New comments and replies are posted to GitHub.';
             out.push(cm);
             return out;
@@ -468,9 +474,11 @@ async function pickRevision() {
 
 async function openFile(f) {
     const c = current, v = c.view;
-    const cs = v.kind === 'range' || v.kind === 'rebased' ? null : v.right;
-    const left = fileUri(c.owner, c.repo, c.number, v.left, f.oldPath || f.path, 'LEFT', cs);
-    const right = fileUri(c.owner, c.repo, c.number, v.right, f.path, 'RIGHT', cs);
+    const cmp = v.kind === 'range' || v.kind === 'rebased';
+    const cs = cmp ? null : v.right;
+    const rd = cmp ? { from: v.from + 1, to: v.to + 1, fromSha: c.revs[v.from].sha, toSha: c.revs[v.to].sha, rebased: v.kind === 'rebased' } : undefined;
+    const left = fileUri(c.owner, c.repo, c.number, v.left, f.oldPath || f.path, 'LEFT', cs, rd);
+    const right = fileUri(c.owner, c.repo, c.number, v.right, f.path, 'RIGHT', cs, rd);
     const title = path.basename(f.path) + ' (' + viewLabel(v) + ') · ' + SRC_LOCAL;
     await vscode.commands.executeCommand('vscode.diff', left, right, title, { preview: true });
 }
@@ -582,6 +590,7 @@ class Comments {
                 if (decodeURIComponent(doc.uri.path.slice(1)) === COMMIT_MSG) {
                     return q.side === 'RIGHT' ? [new vscode.Range(0, 0, Math.max(0, doc.lineCount - 1), 0)] : [];
                 }
+                if (q.rd) return [new vscode.Range(0, 0, Math.max(0, doc.lineCount - 1), 0)];
                 if (!q.cs) return [];
                 // In a single commit's diff the left side is the commit's parent, not part of the PR diff.
                 if (q.side === 'LEFT' && current && current.view.kind === 'commit' && current.view.right === q.cs) return [];
@@ -638,6 +647,21 @@ class Comments {
         }
         // General PR comments made on a commit message (they quote it): back on their line.
         const general = await gh.issueComments(c.owner, c.repo, c.number);
+        for (const g of general) {
+            const m = (g.body || '').match(REV_MARK);
+            if (!m) continue;
+            let d;
+            try { d = JSON.parse(m[1]); } catch (e) { continue; }
+            const rd = { from: d.from, to: d.to, fromSha: d.fromSha, toSha: d.toSha, rebased: d.rebased };
+            const uri = fileUri(c.owner, c.repo, c.number, d.sha, d.path, d.side, null, rd);
+            const text = g.body.replace(REV_MARK, '').replace(/^💬 \*\*Commented on the diff[^\n]*\n(> [^\n]*\n)?\n?/, '').trim();
+            const t = this.ctl.createCommentThread(uri, new vscode.Range(d.line - 1, 0, d.line - 1, 0), [this.toComment(Object.assign({}, g, { body: text }))]);
+            t.label = SRC_GITHUB + ' · general comment on revision ' + d.from + ' → ' + d.to + (d.rebased ? ', ignoring rebases' : '');
+            t.canReply = true; t.general = true;
+            t.collapsibleState = vscode.CommentThreadCollapsibleState.Collapsed;
+            this.threads.push(t);
+            this.raw.push(g);
+        }
         const byMsg = new Map();
         for (const g of general) {
             const m = (g.body || '').match(MSG_MARK);
@@ -713,6 +737,17 @@ class Comments {
     draftText(comment) { return typeof comment.body === 'string' ? comment.body : comment.body.value; }
 
     async open(t) {
+        const qq = readQuery(t.uri);
+        if (t.general && qq.rd) {
+            // Back to the comparison the comment was made on, at its line.
+            await setView(qq.rd.rebased ? 'rebased' : 'range', qq.rd.from - 1, qq.rd.to - 1);
+            const f = current.files.find((x) => x.path === decodeURIComponent(t.uri.path.slice(1)));
+            if (f) await openFile(f);
+            const ed = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === t.uri.toString());
+            if (ed) ed.revealRange(t.range, vscode.TextEditorRevealType.InCenter);
+            t.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
+            return;
+        }
         if (t.general) {
             await openCommitMessageAt(t);
             return;
@@ -731,9 +766,44 @@ class Comments {
         if (editor) editor.revealRange(t.range, vscode.TextEditorRevealType.InCenter);
     }
 
+    // A comment on a comparison between revisions: header, quoted line, link, hidden marker.
+    async revDiffBody(t, text) {
+        const c = current, q = readQuery(t.uri), rd = q.rd, file = decodeURIComponent(t.uri.path.slice(1));
+        const line = t.range.start.line + 1;
+        const quoted = (await vscode.workspace.openTextDocument(t.uri)).lineAt(line - 1).text;
+        const hash = crypto.createHash('sha256').update(file).digest('hex');
+        // GitHub's direct comparison; for the old side of a rebase-ignoring diff, line numbers
+        // are of the replayed file, so the link goes to the file only.
+        const anchor = '#diff-' + hash + (q.side === 'RIGHT' ? 'R' + line : rd.rebased ? '' : 'L' + line);
+        const url = 'https://github.com/' + c.owner + '/' + c.repo + '/compare/' + rd.fromSha + '..' + rd.toSha + anchor;
+        const marker = '<!-- pr-review-plus:revdiff ' + JSON.stringify({ path: file, line, side: q.side, sha: q.sha,
+            from: rd.from, to: rd.to, fromSha: rd.fromSha, toSha: rd.toSha, rebased: !!rd.rebased }) + ' -->';
+        return '💬 **Commented on the diff from revision ' + rd.from + ' (`' + short(rd.fromSha) + '`) to revision ' + rd.to +
+            ' (`' + short(rd.toSha) + '`)' + (rd.rebased ? ', ignoring rebases' : '') + '** · `' + file + '` line ' + line +
+            ' (' + (q.side === 'RIGHT' ? 'new' : 'old') + ' side) · [see this diff on GitHub](' + url + ')' +
+            (rd.rebased ? ' (GitHub\'s view includes the rebase)' : '') + '\n> ' + (quoted || ' ') + '\n\n' + text + '\n\n' + marker;
+    }
+
+    async submitRevDiff(reply) {
+        const c = current, t = reply.thread;
+        if (!(await token(true))) { vscode.window.showErrorMessage('Sign in to GitHub (or set a token) to post comments.'); return; }
+        try {
+            const posted = await gh.conversationComment(c.owner, c.repo, c.number, await this.revDiffBody(t, reply.text));
+            t.label = SRC_GITHUB + ' · general comment on this revision diff';
+            t.canReply = true;
+            t.general = true;
+            if (!this.threads.includes(t)) this.threads.push(t);
+            t.comments = [...t.comments, this.toComment(Object.assign({}, posted, { body: reply.text }))];
+            this.raw.push(posted);
+            prView.refresh();
+            vscode.window.setStatusBarMessage('General comment posted to GitHub, with a link to the revision diff', 4000);
+        } catch (e) { errorBox(new Error('could not post to GitHub: ' + e.message)); }
+    }
+
     // The exact text that will be posted for a draft in thread t (header included).
     async bodyFor(t, text) {
         const c = current, q = readQuery(t.uri);
+        if (q.rd) return this.revDiffBody(t, text);
         if (decodeURIComponent(t.uri.path.slice(1)) === COMMIT_MSG) {
             const line = t.range.start.line + 1;
             const doc = await vscode.workspace.openTextDocument(t.uri);
@@ -755,6 +825,7 @@ class Comments {
         if (!c) return;
         const q = readQuery(t.uri);
         if (decodeURIComponent(t.uri.path.slice(1)) === COMMIT_MSG) return this.submitGeneral(reply);
+        if (q.rd) return this.submitRevDiff(reply);
         if (!t.rootId && !q.cs) { vscode.window.showWarningMessage('A comparison between revisions is read only: open a revision or a commit to comment.'); return; }
         if (!(await token(true))) { vscode.window.showErrorMessage('Sign in to GitHub (or set a token) to post comments.'); return; }
         try {
@@ -955,6 +1026,6 @@ function activate(context) {
 function deactivate() {}
 
 // For the integration test (test/suite.js).
-function state() { return { current, prView, comments }; }
+function state() { return { current, prView, comments, setView, openFile }; }
 
 module.exports = { activate, deactivate, state };

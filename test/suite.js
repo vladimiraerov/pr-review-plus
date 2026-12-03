@@ -92,6 +92,21 @@ exports.run = async function () {
             clipboard: (await vscode.env.clipboard.readText()).slice(0, 40) });
         await vscode.commands.executeCommand('prReview.wholePr');
         step('back to whole PR', { files: api.state().current.files.length, view: api.state().current.view.kind });
+        // A comment on a comparison between revisions: a general comment linking to the diff.
+        const st2 = api.state();
+        if (st2.current.revs.length > 1) {
+            await st2.setView('rebased', 1, st2.current.revs.length - 1);
+            await st2.openFile(st2.current.files[0]);
+            await new Promise((r) => setTimeout(r, 1200));
+            const rightUri = vscode.window.tabGroups.activeTabGroup.activeTab.input.modified;
+            const before2 = (require(require('path').join(__dirname, '..', 'src', 'github.js')).GitHub.dryRun || []).length;
+            const rt = comments.ctl.createCommentThread(rightUri, new vscode.Range(117, 0, 117, 0), []);
+            const rangesHere = (await comments.ctl.commentingRangeProvider.provideCommentingRanges(await vscode.workspace.openTextDocument(rightUri))).length;
+            await vscode.commands.executeCommand('prReview.createComment', { thread: rt, text: 'dry-run revision-diff comment' });
+            const sent2 = (require(require('path').join(__dirname, '..', 'src', 'github.js')).GitHub.dryRun || []).slice(before2);
+            step('revision diff comment', { ranges: rangesHere, sent: sent2.map((x) => x.method + ' ' + x.path + '\n' + x.body.body) });
+            await st2.setView('one', st2.current.revs.length - 1, st2.current.revs.length - 1);
+        }
         await vscode.commands.executeCommand('prReview.showGraph');
         await new Promise((r) => setTimeout(r, 1000));
         step('graph', { tab: vscode.window.tabGroups.activeTabGroup.activeTab.label });

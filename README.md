@@ -45,6 +45,7 @@ Pick a commit in **Commits** to see only its own changes. **Whole PR** switches 
 ### Comments, posted to GitHub
 Review comments show on their lines, and you can reply or start new threads on any revision or commit. They are posted to the PR on GitHub. Outdated comments show on the revision they were written on.
 A comment started while viewing a single commit begins with a link to that commit and its title, so readers on GitHub know which commit it is about.
+In a comparison between revisions, a comment becomes a general PR comment: it names the two revisions, the file and line, quotes the line, and links to that spot in GitHub's comparison of the two revisions. It shows on its line again when the PR is reloaded.
 Next to **Comment on GitHub** there are two more buttons, like GitHub's Write / Preview:
 - **Preview** shows exactly what will be posted, header included, as GitHub renders it.
 - **Rephrase with AI** suggests clearer wording. The request includes the PR (link, title, description and changed files), what you're viewing, and the code around the commented line. It uses the editor's language model, or else `kiro-cli` (non-interactive, with no tools), or else it opens the chat with the prompt ready to paste. Setting: `prReview.rephraseWith`.
