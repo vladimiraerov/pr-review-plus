@@ -250,7 +250,13 @@ async function updateCommentPrompt() {
     const c = current;
     if (!c || !comments) return;
     let text = 'Comment on GitHub · ' + viewLabel(c.view);
-    if (c.view.kind === 'range' || c.view.kind === 'rebased') text = 'Posted as a general PR comment about this revision diff, with a link to it on GitHub';
+    if (c.view.kind === 'range' || c.view.kind === 'rebased') {
+        const ed = vscode.window.activeTextEditor || vscode.window.visibleTextEditors.find((e) => e.document.uri.scheme === SCHEME);
+        const file = ed && ed.document.uri.scheme === SCHEME ? path.basename(decodeURIComponent(ed.document.uri.path)) : 'file';
+        text = 'Header: 💬 diff from revision ' + (c.view.from + 1) + ' (' + short(c.revs[c.view.from].sha) + ') to ' + (c.view.to + 1) +
+            ' (' + short(c.revs[c.view.to].sha) + ')' + (c.view.kind === 'rebased' ? ', ignoring rebases' : '') +
+            ' · ' + file + ' line N · link to GitHub\'s diff (⌘⌥C to see it written out)';
+    }
     if (c.view.kind === 'commit') {
         const h = await commitHeader(c.view.right);
         text = 'Header: 💬 Commented on commit ' + h.sha7 + ': ' + h.subject.replace(/\\/g, '');
@@ -934,6 +940,10 @@ function activate(context) {
         comments.ctl,
     );
     const pv = vscode.window.createTreeView('prReview.pr', { treeDataProvider: prView, showCollapseAll: true });
+    // The comment box's grey preview names the file being looked at.
+    context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor((e) => {
+        if (e && e.document.uri.scheme === SCHEME) updateCommentPrompt();
+    }));
     pv.onDidChangeCheckboxState(async (e) => {
         for (const [item, state] of e.items) if (item.file) await setViewed(item.file, state === vscode.TreeItemCheckboxState.Checked);
     });
