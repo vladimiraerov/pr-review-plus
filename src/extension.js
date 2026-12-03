@@ -726,11 +726,19 @@ class Comments {
         const draft = { body: text, mode: vscode.CommentMode.Editing, isDraft: true, contextValue: 'draft',
             author: { name: 'Draft · not posted yet' } };
         t.comments = [...others, draft];
+        t.canReply = false;            // one box at a time: the draft's own buttons post it
         t.collapsibleState = vscode.CommentThreadCollapsibleState.Expanded;
         return draft;
     }
 
-    dropDraft(t) { t.comments = t.comments.filter((x) => !x.isDraft); }
+    dropDraft(t) { t.comments = t.comments.filter((x) => !x.isDraft); t.canReply = true; }
+
+    // Nothing to post: an empty box, or a template with nothing written under it.
+    async isEmpty(t, text) {
+        if (!text || !text.trim()) return true;
+        const tpl = await this.templateFor(t).catch(() => '');
+        return !!tpl && text.trim() === tpl.trim();
+    }
 
     threadOf(comment) { return this.threads.concat(this.pending || []).find((t) => t.comments.includes(comment)); }
 
@@ -767,7 +775,7 @@ class Comments {
     }
 
     // A comment on a comparison between revisions: header, quoted line, link, hidden marker.
-    async revDiffBody(t, text) {
+    async revDiffBody(t, text, opts) {
         const c = current, q = readQuery(t.uri), rd = q.rd, file = decodeURIComponent(t.uri.path.slice(1));
         const line = t.range.start.line + 1;
         const quoted = (await vscode.workspace.openTextDocument(t.uri)).lineAt(line - 1).text;
@@ -778,10 +786,14 @@ class Comments {
         const url = 'https://github.com/' + c.owner + '/' + c.repo + '/compare/' + rd.fromSha + '..' + rd.toSha + anchor;
         const marker = '<!-- pr-review-plus:revdiff ' + JSON.stringify({ path: file, line, side: q.side, sha: q.sha,
             from: rd.from, to: rd.to, fromSha: rd.fromSha, toSha: rd.toSha, rebased: !!rd.rebased }) + ' -->';
-        return '💬 **Commented on the diff from revision ' + rd.from + ' (`' + short(rd.fromSha) + '`) to revision ' + rd.to +
+        const header = '💬 **Commented on the diff from revision ' + rd.from + ' (`' + short(rd.fromSha) + '`) to revision ' + rd.to +
             ' (`' + short(rd.toSha) + '`)' + (rd.rebased ? ', ignoring rebases' : '') + '** · `' + file + '` line ' + line +
             ' (' + (q.side === 'RIGHT' ? 'new' : 'old') + ' side) · [see this diff on GitHub](' + url + ')' +
-            (rd.rebased ? ' (GitHub\'s view includes the rebase)' : '') + '\n> ' + (quoted || ' ') + '\n\n' + text + '\n\n' + marker;
+            (rd.rebased ? ' (GitHub\'s view includes the rebase)' : '') + '\n> ' + (quoted || ' ') + '\n\n';
+        if (opts && opts.headerOnly) return header;
+        // Text that already starts with the header (from the template) is kept as written.
+        const body = text.startsWith('💬 **Commented on the diff') ? text.trimEnd() : header + text;
+        return REV_MARK.test(body) ? body : body + '\n\n' + marker;
     }
 
     async submitRevDiff(reply) {
@@ -804,6 +816,7 @@ class Comments {
     async bodyFor(t, text) {
         const c = current, q = readQuery(t.uri);
         if (q.rd) return this.revDiffBody(t, text);
+        if (/^(> )?💬 \*\*Comm/.test(text)) return text;     // header already there (template)
         if (decodeURIComponent(t.uri.path.slice(1)) === COMMIT_MSG) {
             const line = t.range.start.line + 1;
             const doc = await vscode.workspace.openTextDocument(t.uri);
@@ -819,10 +832,17 @@ class Comments {
         return text;
     }
 
+    // The header a comment in thread t starts with, to show it as an editable template.
+    async templateFor(t) {
+        if (readQuery(t.uri).rd) return this.revDiffBody(t, '', { headerOnly: true });
+        return this.bodyFor(t, '');
+    }
+
     // From the comment widget: a new thread (no rootId yet) or a reply.
     async submit(reply) {
         const c = current, t = reply.thread;
         if (!c) return;
+        if (await this.isEmpty(t, reply.text)) { vscode.window.showWarningMessage('Write your comment first (under the header, if there is one).'); return; }
         const q = readQuery(t.uri);
         if (decodeURIComponent(t.uri.path.slice(1)) === COMMIT_MSG) return this.submitGeneral(reply);
         if (q.rd) return this.submitRevDiff(reply);
@@ -1005,9 +1025,44 @@ function activate(context) {
         await vscode.commands.executeCommand('editor.action.insertSnippet',
             { snippet: '```suggestion\n${1:' + snippetEscape(original) + '}\n```\n$0' });
     });
+    // Right-click a line: a new comment thread whose draft already holds the header.
+    const commentableHere = (uri) => {
+        if (!uri || uri.scheme !== SCHEME) return false;
+        const q = readQuery(uri);
+        if (decodeURIComponent(uri.path.slice(1)) === COMMIT_MSG) return q.side === 'RIGHT';
+        if (q.rd) return true;
+        if (!q.cs) return false;
+        return !(q.side === 'LEFT' && current && current.view.kind === 'commit' && current.view.right === q.cs);
+    };
+    reg('prReview.commentHere', async (arg) => {
+        const ed = vscode.window.activeTextEditor;
+        const uri = (arg && arg.uri) || (arg instanceof vscode.Uri ? arg : null) || (ed && ed.document.uri);
+        const line = arg && typeof arg.lineNumber === 'number' ? arg.lineNumber - 1 : ed && ed.document.uri.toString() === uri.toString() ? ed.selection.active.line : 0;
+        if (!commentableHere(uri)) { vscode.window.showInformationMessage('Comments are not possible here (the old side of a single commit).'); return; }
+        const t = comments.ctl.createCommentThread(uri, new vscode.Range(line, 0, line, 0), []);
+        t.canReply = true;
+        comments.pending = (comments.pending || []).concat([t]);
+        comments.setDraft(t, await comments.templateFor(t));
+    });
+    // In the comment box: insert the header of the line under the diff's cursor.
+    reg('prReview.format.template', async () => {
+        const isOurs = (e) => e && e.document.uri.scheme === SCHEME;
+        const ed = isOurs(vscode.window.activeTextEditor) ? vscode.window.activeTextEditor : vscode.window.visibleTextEditors.find(isOurs);
+        if (!ed) return;
+        const t = { uri: ed.document.uri, range: new vscode.Range(ed.selection.active.line, 0, ed.selection.active.line, 0) };
+        const text = await comments.templateFor(t);
+        if (text) await vscode.commands.executeCommand('editor.action.insertSnippet', { snippet: snippetEscape(text) + '$0' });
+    });
     reg('prReview.previewDraft', fromDraft(composer.preview));
     reg('prReview.rephraseDraft', fromDraft(composer.rephrase));
-    reg('prReview.postDraft', fromDraft((reply) => { comments.dropDraft(reply.thread); return comments.submit(reply); }));
+    reg('prReview.postDraft', fromDraft(async (reply) => {
+        if (await comments.isEmpty(reply.thread, reply.text)) {      // keep the draft rather than lose it
+            vscode.window.showWarningMessage('Write your comment first (under the header, if there is one).');
+            return;
+        }
+        comments.dropDraft(reply.thread);
+        return comments.submit(reply);
+    }));
     reg('prReview.discardDraft', (comment) => { const t = comments.threadOf(comment); if (t) comments.dropDraft(t); });
     reg('prReview.wholePr', () => current && setView(current.view.kind === 'commit' ? 'one' : current.view.kind,
         current.view.kind === 'commit' ? current.view.to : current.view.from, current.view.to).catch(errorBox));

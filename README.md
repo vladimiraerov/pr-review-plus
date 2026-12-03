@@ -52,6 +52,8 @@ Next to **Comment on GitHub** there are two more buttons, like GitHub's Write / 
 
 Your text stays as an editable draft in the thread until you post it.
 
+To start a comment with its header already written, so you can see and edit it, right-click a line and choose **PR Review: Comment Here (with template)**, or press ⌘⌥C. In a comment box, ⌘⇧T inserts the same header.
+
 Formatting shortcuts in the comment box, as on GitHub (the editor has no room for a toolbar there):
 
 | Shortcut | Inserts |

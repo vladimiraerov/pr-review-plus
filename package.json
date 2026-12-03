@@ -2,7 +2,7 @@
   "name": "pr-review-plus",
   "displayName": "PR Review Plus",
   "description": "Gerrit-style GitHub pull request review in Kiro and VS Code: revisions, conflict resolution, commit graph, viewed files and GitHub comments, on a local mirror.",
-  "version": "0.1.18",
+  "version": "0.1.19",
   "publisher": "vladimiraerov",
   "license": "MIT",
   "repository": {
@@ -185,6 +185,17 @@
         "title": "Numbered List",
         "category": "PR Review",
         "icon": "$(list-ordered)"
+      },
+      {
+        "command": "prReview.commentHere",
+        "title": "Comment Here (with template)",
+        "category": "PR Review",
+        "icon": "$(comment-add)"
+      },
+      {
+        "command": "prReview.format.template",
+        "title": "Insert Comment Template",
+        "category": "PR Review"
       }
     ],
     "menus": {
@@ -313,6 +324,10 @@
         {
           "command": "prReview.format.numberedList",
           "when": "false"
+        },
+        {
+          "command": "prReview.format.template",
+          "when": "false"
         }
       ],
       "comments/comment/context": [
@@ -337,6 +352,20 @@
           "command": "prReview.discardDraft",
           "when": "commentController == prReview.comments && comment == draft",
           "group": "inline"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "prReview.commentHere",
+          "when": "resourceScheme == prreview",
+          "group": "navigation@1"
+        }
+      ],
+      "editor/lineNumber/context": [
+        {
+          "command": "prReview.commentHere",
+          "when": "resourceScheme == prreview",
+          "group": "navigation@1"
         }
       ]
     },
@@ -416,6 +445,18 @@
         "key": "ctrl+shift+7",
         "mac": "cmd+shift+7",
         "when": "commentEditorFocused && commentController == prReview.comments"
+      },
+      {
+        "command": "prReview.format.template",
+        "key": "ctrl+shift+t",
+        "mac": "cmd+shift+t",
+        "when": "commentEditorFocused && commentController == prReview.comments"
+      },
+      {
+        "command": "prReview.commentHere",
+        "key": "ctrl+alt+c",
+        "mac": "cmd+alt+c",
+        "when": "editorTextFocus && resourceScheme == prreview"
       }
     ]
   },
